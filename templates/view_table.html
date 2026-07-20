@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>{{ title }}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="container wide">
+  <h1>{{ title }}</h1>
+  <div class="table-toolbar">
+    <input type="text" id="globalSearch" placeholder="جستجوی سراسری در همه ستون‌ها...">
+    <button type="button" class="secondary" id="clearFiltersBtn">حذف همه فیلترها</button>
+    <button type="button" class="secondary" id="refreshBtn">بروزرسانی</button>
+    <span id="rowCount" class="msg"></span>
+  </div>
+  <div class="table-scroll">
+    <table class="data-table" id="dataTable">
+      <thead>
+        <tr id="headerRow"></tr>
+      </thead>
+      <tbody id="tableBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<div id="filterDropdown" class="filter-dropdown hidden">
+  <input type="text" class="filter-search" id="filterSearch" placeholder="جستجو در مقادیر...">
+  <label class="filter-select-all">
+    <input type="checkbox" id="filterSelectAll" checked> انتخاب همه
+  </label>
+  <div class="filter-values" id="filterValues"></div>
+  <div class="filter-actions">
+    <button type="button" id="filterApplyBtn">اعمال</button>
+    <button type="button" class="secondary" id="filterClearBtn">پاک کردن</button>
+  </div>
+</div>
+
+<script>
+const API_URL = "{{ api_url }}";
+let allHeaders = [];
+let allRows = [];
+const columnFilters = {};
+let globalQuery = "";
+let sortCol = null;
+let sortDir = "asc";
+let activeFilterCol = null;
+
+function cellText(cell) {
+  return cell === null || cell === undefined ? "" : String(cell);
+}
+
+async function loadData() {
+  const res = await fetch(API_URL);
+  const data = await res.json();
+  if (!data.ok) return;
+  allHeaders = data.headers;
+  allRows = data.rows;
+  buildHeader();
+  renderRows();
+}
+
+function buildHeader() {
+  const headerRow = document.getElementById('headerRow');
+  headerRow.innerHTML = '';
+  allHeaders.forEach((h, idx) => {
+    const th = document.createElement('th');
+    th.className = 'col-header-cell';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'col-title';
+    titleSpan.textContent = h;
+    titleSpan.title = 'کلیک برای مرتب‌سازی';
+    titleSpan.addEventListener('click', () => toggleSort(idx));
+
+    const sortSpan = document.createElement('span');
+    sortSpan.className = 'sort-indicator';
+    sortSpan.id = `sort-ind-${idx}`;
+    if (sortCol === idx) {
+      sortSpan.textContent = sortDir === 'asc' ? ' ▲' : ' ▼';
+    }
+
+    const filterBtn = document.createElement('button');
+    filterBtn.type = 'button';
+    filterBtn.className = 'col-filter-btn';
+    filterBtn.textContent = '▼';
+    filterBtn.title = 'فیلتر ستون';
+    filterBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openFilterDropdown(idx, filterBtn);
+    });
+    if (columnFilters[idx] && columnFilters[idx].size > 0) {
+      filterBtn.classList.add('active');
+    }
+
+    th.appendChild(titleSpan);
+    th.appendChild(sortSpan);
+    th.appendChild(filterBtn);
+    headerRow.appendChild(th);
+  });
+}
+
+function toggleSort(idx) {
+  if (sortCol === idx) {
+    sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    sortCol = idx;
+    sortDir = 'asc';
+  }
+  buildHeader();
+  renderRows();
+}
+
+function getUniqueValues(colIdx) {
+  const values = new Set();
+  allRows.forEach(row => {
+    const t = cellText(row[colIdx]).trim();
+    values.add(t === '' ? '(خالی)' : t);
+  });
+  return [...values].sort((a, b) => a.localeCompare(b, 'fa'));
+}
+
+function openFilterDropdown(colIdx, anchorBtn) {
+  activeFilterCol = colIdx;
+  const dropdown = document.getElementById('filterDropdown');
+  const valuesDiv = document.getElementById('filterValues');
+  const searchInput = document.getElementById('filterSearch');
+  const selectAllCb = document.getElementById('filterSelectAll');
+
+  valuesDiv.innerHTML = '';
+  searchInput.value = '';
+
+  const uniqueVals = getUniqueValues(colIdx);
+  const currentFilter = columnFilters[colIdx];
+
+  uniqueVals.forEach(val => {
+    const label = document.createElement('label');
+    label.className = 'filter-value-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = val;
+    cb.className = 'filter-value-cb';
+    if (!currentFilter) {
+      cb.checked = true;
+    } else {
+      cb.checked = currentFilter.has(val);
+    }
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(' ' + val));
+    valuesDiv.appendChild(label);
+  });
+
+  selectAllCb.checked = !currentFilter || currentFilter.size === uniqueVals.length;
+  selectAllCb.onchange = () => {
+    valuesDiv.querySelectorAll('.filter-value-cb').forEach(cb => {
+      cb.checked = selectAllCb.checked;
+    });
+  };
+
+  searchInput.oninput = () => {
+    const q = searchInput.value.toLowerCase();
+    valuesDiv.querySelectorAll('.filter-value-item').forEach(label => {
+      const text = label.textContent.toLowerCase();
+      label.style.display = text.includes(q) ? '' : 'none';
+    });
+  };
+
+  const rect = anchorBtn.getBoundingClientRect();
+  dropdown.style.top = (rect.bottom + window.scrollY + 2) + 'px';
+  dropdown.style.left = (rect.left + window.scrollX - 180) + 'px';
+  dropdown.classList.remove('hidden');
+
+  document.getElementById('filterApplyBtn').onclick = applyColumnFilter;
+  document.getElementById('filterClearBtn').onclick = () => {
+    delete columnFilters[colIdx];
+    dropdown.classList.add('hidden');
+    buildHeader();
+    renderRows();
+  };
+}
+
+function applyColumnFilter() {
+  const valuesDiv = document.getElementById('filterValues');
+  const allCbs = valuesDiv.querySelectorAll('.filter-value-cb');
+  const checked = new Set();
+  let allChecked = true;
+  allCbs.forEach(cb => {
+    if (cb.checked) checked.add(cb.value);
+    else allChecked = false;
+  });
+
+  if (allChecked || checked.size === 0) {
+    delete columnFilters[activeFilterCol];
+  } else {
+    columnFilters[activeFilterCol] = checked;
+  }
+
+  document.getElementById('filterDropdown').classList.add('hidden');
+  buildHeader();
+  renderRows();
+}
+
+function compareValues(a, b) {
+  const sa = cellText(a);
+  const sb = cellText(b);
+  const na = parseFloat(sa.replace(/,/g, ''));
+  const nb = parseFloat(sb.replace(/,/g, ''));
+  if (!isNaN(na) && !isNaN(nb) && sa !== '' && sb !== '') {
+    return na - nb;
+  }
+  return sa.localeCompare(sb, 'fa', { numeric: true });
+}
+
+function getFilteredRows() {
+  let rows = allRows.slice();
+
+  if (sortCol !== null) {
+    rows.sort((a, b) => {
+      const cmp = compareValues(a[sortCol], b[sortCol]);
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+  }
+
+  return rows.filter(row => {
+    for (const [idx, allowed] of Object.entries(columnFilters)) {
+      if (!allowed || allowed.size === 0) continue;
+      const val = cellText(row[idx]).trim();
+      const key = val === '' ? '(خالی)' : val;
+      if (!allowed.has(key)) return false;
+    }
+    if (globalQuery) {
+      const rowText = row.map(c => cellText(c).toLowerCase()).join(' ');
+      if (!rowText.includes(globalQuery)) return false;
+    }
+    return true;
+  });
+}
+
+function renderRows() {
+  const tbody = document.getElementById('tableBody');
+  tbody.innerHTML = '';
+  const filtered = getFilteredRows();
+
+  filtered.forEach(row => {
+    const tr = document.createElement('tr');
+    row.forEach(cell => {
+      const td = document.createElement('td');
+      const text = cellText(cell);
+      td.textContent = text;
+      if (text.trim() === 'خطا') {
+        td.classList.add('cell-error');
+      }
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+
+  document.getElementById('rowCount').textContent =
+    `${filtered.length} از ${allRows.length} ردیف نمایش داده شد`;
+}
+
+function clearAllFilters() {
+  globalQuery = '';
+  document.getElementById('globalSearch').value = '';
+  for (const key of Object.keys(columnFilters)) delete columnFilters[key];
+  sortCol = null;
+  sortDir = 'asc';
+  document.getElementById('filterDropdown').classList.add('hidden');
+  buildHeader();
+  renderRows();
+}
+
+document.getElementById('globalSearch').addEventListener('input', (e) => {
+  globalQuery = e.target.value.toLowerCase();
+  renderRows();
+});
+document.getElementById('refreshBtn').onclick = loadData;
+document.getElementById('clearFiltersBtn').onclick = clearAllFilters;
+
+document.addEventListener('click', (e) => {
+  const dropdown = document.getElementById('filterDropdown');
+  if (!dropdown.classList.contains('hidden') &&
+      !dropdown.contains(e.target) &&
+      !e.target.classList.contains('col-filter-btn')) {
+    dropdown.classList.add('hidden');
+  }
+});
+
+loadData();
+</script>
+</body>
+</html>

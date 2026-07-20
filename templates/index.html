@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>استخراج اطلاعات هویتی از عکس با هوش مصنوعی</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="container">
+  <div class="top-nav">
+    <div>
+      <button type="button" class="secondary" onclick="window.open('/view/people','_blank')">مشاهده جدول افراد</button>
+      <button type="button" class="secondary" onclick="window.open('/view/summary','_blank')">مشاهده خلاصه گروه‌ها</button>
+      {% if user.role == 'admin' %}
+      <a href="/admin/users"><button type="button" class="secondary">مدیریت کاربران</button></a>
+      {% endif %}
+    </div>
+    <div>
+      <span class="msg">{{ user.username }} ({{ 'ادمین' if user.role=='admin' else ('پیکربندی' if user.role=='config' else 'مانیتورینگ') }})</span>
+      <a href="/account"><button type="button" class="secondary">حساب کاربری</button></a>
+      <button type="button" class="danger" id="logoutBtn">خروج</button>
+    </div>
+  </div>
+
+  <h1>استخراج اطلاعات هویتی از عکس (OCR چند-پرووایدری)</h1>
+
+  {% if user.role in ['admin', 'config'] %}
+  <section class="card">
+    <h2>۱. تنظیمات هوش مصنوعی و پردازش</h2>
+
+    <label>پرووایدر هوش مصنوعی</label>
+    <select id="providerSelect">
+      {% for p in providers %}
+      <option value="{{ p.id }}" {% if p.id == settings.llm_provider %}selected{% endif %}>{{ p.label }}</option>
+      {% endfor %}
+    </select>
+
+    {% for p in providers %}
+    <div class="provider-block" id="providerBlock_{{ p.id }}">
+      <label>کلید API — {{ p.label }}</label>
+      <input type="password" class="provider-api-key" data-provider="{{ p.id }}"
+             value="{{ settings.providers.get(p.id, {}).get('api_key', '') }}">
+      <label>مدل</label>
+      <div class="row-with-btn">
+        <select class="provider-model-select" data-provider="{{ p.id }}">
+          {% for m in p.known_models %}
+          <option value="{{ m }}">{{ m }}</option>
+          {% endfor %}
+          <option value="__custom__">سایر (وارد کردن دستی)...</option>
+        </select>
+      </div>
+      <input type="text" class="provider-model-custom" data-provider="{{ p.id }}"
+             placeholder="نام دقیق مدل را وارد کنید" style="display:none; margin-top:6px;">
+    </div>
+    {% endfor %}
+
+    <label>تعداد عکس در هر درخواست (Batch Size)</label>
+    <input type="number" id="batchSize" min="1" max="20" value="{{ settings.batch_size }}">
+
+    <label>تعداد دسته‌های همزمان (پردازش موازی)</label>
+    <input type="number" id="parallelWorkers" min="1" max="10" value="{{ settings.get('parallel_workers', 3) }}">
+
+    <label>حداکثر زمان انتظار برای پاسخ هر درخواست (ثانیه)</label>
+    <input type="number" id="requestTimeout" min="20" max="600" value="{{ settings.get('request_timeout_seconds', 120) }}">
+
+    <label>مسیر فایل اکسل خروجی</label>
+    <div class="row-with-btn">
+      <input type="text" id="excelPath" value="{{ settings.excel_path }}">
+      <button type="button" class="secondary" id="browseExcelBtn">انتخاب مسیر...</button>
+    </div>
+
+    <button id="saveSettingsBtn" disabled>ذخیره تنظیمات</button>
+    <span id="saveMsg" class="msg"></span>
+  </section>
+
+  <section class="card">
+    <h2>۲. اجرای پردازش</h2>
+
+    <div class="network-info-box" id="networkInfoBox">در حال دریافت اطلاعات اتصال اینترنت...</div>
+
+    <label>مسیر پوشه‌ی عکس‌ها</label>
+    <div class="row-with-btn">
+      <input type="text" id="folderPath" value="{{ settings.last_folder }}" placeholder="مثال: C:\Users\Name\Photos">
+      <button type="button" class="secondary" id="browseFolderBtn">انتخاب پوشه...</button>
+    </div>
+
+    <button id="startBtn">شروع پردازش</button>
+    <button id="cancelBtn" disabled class="danger">توقف فوری</button>
+
+    <div id="progressWrap" style="display:none;">
+      <div class="progress-header">
+        <div class="spinner" id="spinner"></div>
+        <div class="progress-bar-bg">
+          <div id="progressBar" class="progress-bar-fill"></div>
+        </div>
+      </div>
+      <p id="progressText"></p>
+      <div id="log" class="log"></div>
+    </div>
+    <p id="errorMsg" class="error"></p>
+  </section>
+
+  <section class="card">
+    <div class="log-header">
+      <h2>۳. لاگ سیستم</h2>
+      <button type="button" class="secondary" id="clearLogBtn">پاک کردن لاگ</button>
+    </div>
+    <pre id="systemLog" class="system-log"></pre>
+  </section>
+  {% else %}
+  <section class="card">
+    <p>شما دسترسی مانیتورینگ دارید. از دکمه‌های بالا برای مشاهده و جستجو در جداول استفاده کنید.</p>
+  </section>
+  {% endif %}
+</div>
+
+<!-- مودال تصمیم‌گیری برای عکس‌های تکراری -->
+<div id="dupModalOverlay" class="modal-overlay" style="display:none;">
+  <div class="modal-box">
+    <h3>عکس‌های تکراری پیدا شد</h3>
+    <p>این عکس‌ها قبلا در فایل اکسل ثبت شده‌اند. اطلاعات فعلی هرکدام را ببینید
+       و مشخص کنید دوباره پردازش شود یا رد شود.</p>
+
+    <div class="bulk-actions">
+      <button type="button" id="dupAllReprocess" class="secondary">پردازش دوباره همه</button>
+      <button type="button" id="dupAllSkip" class="secondary">رد کردن همه</button>
+    </div>
+
+    <div id="dupList" class="dup-list"></div>
+
+    <div class="modal-actions">
+      <button type="button" id="dupConfirmBtn">تایید و شروع پردازش</button>
+      <button type="button" id="dupCancelBtn" class="secondary">انصراف</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const csrfToken = "{{ csrf_token }}";
+const userRole = "{{ user.role }}";
+
+async function apiFetch(url, options = {}) {
+  options.headers = Object.assign({'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken}, options.headers || {});
+  const res = await fetch(url, options);
+  return res.json();
+}
+
+document.getElementById('logoutBtn').onclick = async () => {
+  await apiFetch('/logout', {method: 'POST'});
+  window.location.href = '/login';
+};
+
+{% if user.role in ['admin', 'config'] %}
+// -------------------- تنظیمات پرووایدر --------------------
+const PROVIDERS_INFO = {
+  {% for p in providers %}
+  "{{ p.id }}": {
+    known_models: {{ p.known_models | tojson }},
+    current_model: {{ settings.providers.get(p.id, {}).get('model', '') | tojson }}
+  },
+  {% endfor %}
+};
+
+function updateProviderBlockVisibility() {
+  const selected = document.getElementById('providerSelect').value;
+  document.querySelectorAll('.provider-block').forEach(block => {
+    block.style.display = (block.id === 'providerBlock_' + selected) ? 'block' : 'none';
+  });
+}
+
+function initProviderModelSelectors() {
+  for (const [pid, info] of Object.entries(PROVIDERS_INFO)) {
+    const select = document.querySelector(`.provider-model-select[data-provider="${pid}"]`);
+    const customInput = document.querySelector(`.provider-model-custom[data-provider="${pid}"]`);
+    if (info.known_models.includes(info.current_model)) {
+      select.value = info.current_model;
+      customInput.style.display = 'none';
+    } else {
+      select.value = '__custom__';
+      customInput.value = info.current_model;
+      customInput.style.display = 'block';
+    }
+    select.addEventListener('change', () => {
+      customInput.style.display = (select.value === '__custom__') ? 'block' : 'none';
+      checkSettingsChanged();
+    });
+    customInput.addEventListener('input', checkSettingsChanged);
+  }
+}
+
+document.getElementById('providerSelect').addEventListener('change', () => {
+  updateProviderBlockVisibility();
+  checkSettingsChanged();
+});
+updateProviderBlockVisibility();
+initProviderModelSelectors();
+
+function getModelValue(pid) {
+  const select = document.querySelector(`.provider-model-select[data-provider="${pid}"]`);
+  if (select.value === '__custom__') {
+    return document.querySelector(`.provider-model-custom[data-provider="${pid}"]`).value.trim();
+  }
+  return select.value;
+}
+
+function serializeSettingsForm() {
+  const providers = {};
+  for (const pid of Object.keys(PROVIDERS_INFO)) {
+    providers[pid] = {
+      api_key: document.querySelector(`.provider-api-key[data-provider="${pid}"]`).value,
+      model: getModelValue(pid),
+    };
+  }
+  return {
+    llm_provider: document.getElementById('providerSelect').value,
+    providers,
+    batch_size: document.getElementById('batchSize').value,
+    parallel_workers: document.getElementById('parallelWorkers').value,
+    request_timeout_seconds: document.getElementById('requestTimeout').value,
+    excel_path: document.getElementById('excelPath').value,
+  };
+}
+
+let initialSettingsSnapshot = JSON.stringify(serializeSettingsForm());
+
+function checkSettingsChanged() {
+  const changed = JSON.stringify(serializeSettingsForm()) !== initialSettingsSnapshot;
+  document.getElementById('saveSettingsBtn').disabled = !changed;
+}
+
+document.querySelectorAll('#providerSelect, .provider-api-key, #batchSize, #parallelWorkers, #requestTimeout, #excelPath')
+  .forEach(el => el.addEventListener('input', checkSettingsChanged));
+
+document.getElementById('saveSettingsBtn').onclick = async () => {
+  const body = serializeSettingsForm();
+  const data = await apiFetch('/save_settings', {method: 'POST', body: JSON.stringify(body)});
+  const msg = document.getElementById('saveMsg');
+  if (data.ok) {
+    msg.textContent = '✔ ذخیره شد';
+    initialSettingsSnapshot = JSON.stringify(serializeSettingsForm());
+    checkSettingsChanged();
+  } else {
+    msg.textContent = '✘ ' + (data.error || 'خطا در ذخیره');
+  }
+  setTimeout(() => msg.textContent = '', 3000);
+};
+
+document.getElementById('browseFolderBtn').onclick = async () => {
+  const data = await apiFetch('/browse_folder', {method: 'POST'});
+  if (data.ok && data.path) document.getElementById('folderPath').value = data.path;
+};
+
+document.getElementById('browseExcelBtn').onclick = async () => {
+  const data = await apiFetch('/browse_excel', {method: 'POST'});
+  if (data.ok && data.path) {
+    document.getElementById('excelPath').value = data.path;
+    checkSettingsChanged();
+  }
+};
+
+// -------------------- اطلاعات IP و موقعیت مکانی --------------------
+async function loadNetworkInfo() {
+  const box = document.getElementById('networkInfoBox');
+  const data = await apiFetch('/network_info', {method: 'GET'});
+  if (data.ok) {
+    box.textContent = `IP خروجی سامانه: ${data.ip} — کشور: ${data.country || '-'} — شهر: ${data.city || '-'} — ISP: ${data.isp || '-'}`;
+  } else {
+    box.textContent = 'دریافت اطلاعات IP ممکن نشد (ممکن است اتصال اینترنت برقرار نباشد).';
+  }
+}
+loadNetworkInfo();
+
+// -------------------- اجرای پردازش و مودال تکراری --------------------
+let currentJobId = null;
+let pollTimer = null;
+let pendingFolderPath = null;
+
+document.getElementById('startBtn').onclick = async () => {
+  const folderPath = document.getElementById('folderPath').value;
+  document.getElementById('errorMsg').textContent = '';
+  if (!folderPath) {
+    document.getElementById('errorMsg').textContent = 'مسیر پوشه را وارد کنید.';
+    return;
+  }
+  const checkData = await apiFetch('/check_folder', {method: 'POST', body: JSON.stringify({folder_path: folderPath})});
+  if (!checkData.ok) {
+    document.getElementById('errorMsg').textContent = checkData.error;
+    return;
+  }
+  if (checkData.duplicates && checkData.duplicates.length > 0) {
+    pendingFolderPath = folderPath;
+    showDupModal(checkData.duplicates);
+  } else {
+    await startJob(folderPath, {});
+  }
+};
+
+function fieldRow(label, value) {
+  return `<span class="dup-field"><b>${label}:</b> ${value || '-'}</span>`;
+}
+
+function showDupModal(duplicates) {
+  const list = document.getElementById('dupList');
+  list.innerHTML = duplicates.map((d, i) => {
+    const e = d.existing;
+    return `
+    <div class="dup-row" data-filename="${d.filename}">
+      <div class="dup-name">${d.filename}</div>
+      <div class="dup-existing-info">
+        ${fieldRow('نام', e.first_name)} ${fieldRow('نام خانوادگی', e.last_name)}
+        ${fieldRow('کد ملی', e.national_id)} ${fieldRow('جنسیت', e.gender)}
+        ${fieldRow('گروه', e.group_name)} ${fieldRow('موبایل', e.mobile_number)}
+        ${fieldRow('ورود', e.entry_date)} ${fieldRow('ساعت ورود', e.entry_time)}
+        ${fieldRow('خروج', e.exit_date)} ${fieldRow('ساعت خروج', e.exit_time)}
+        ${fieldRow('وضعیت', e.ocr_status)}
+      </div>
+      <div class="dup-choice">
+        <label><input type="radio" name="dup_${i}" value="reprocess"> پردازش دوباره</label>
+        <label><input type="radio" name="dup_${i}" value="skip" checked> رد کن</label>
+      </div>
+    </div>`;
+  }).join('');
+  document.getElementById('dupModalOverlay').style.display = 'flex';
+}
+
+document.getElementById('dupAllReprocess').onclick = () => {
+  document.querySelectorAll('.dup-row').forEach(row => row.querySelector('input[value=reprocess]').checked = true);
+};
+document.getElementById('dupAllSkip').onclick = () => {
+  document.querySelectorAll('.dup-row').forEach(row => row.querySelector('input[value=skip]').checked = true);
+};
+document.getElementById('dupCancelBtn').onclick = () => {
+  document.getElementById('dupModalOverlay').style.display = 'none';
+  pendingFolderPath = null;
+};
+document.getElementById('dupConfirmBtn').onclick = async () => {
+  const decisions = {};
+  document.querySelectorAll('.dup-row').forEach(row => {
+    const filename = row.getAttribute('data-filename');
+    const checked = row.querySelector('input:checked');
+    decisions[filename] = checked ? checked.value : 'skip';
+  });
+  document.getElementById('dupModalOverlay').style.display = 'none';
+  await startJob(pendingFolderPath, decisions);
+  pendingFolderPath = null;
+};
+
+async function startJob(folderPath, decisions) {
+  const data = await apiFetch('/start', {method: 'POST', body: JSON.stringify({folder_path: folderPath, duplicate_decisions: decisions})});
+  if (!data.ok) {
+    document.getElementById('errorMsg').textContent = data.error;
+    return;
+  }
+  currentJobId = data.job_id;
+  beginPollingUI();
+}
+
+function beginPollingUI() {
+  window.__rateLimitAlertShown = false;
+  document.getElementById('progressWrap').style.display = 'block';
+  document.getElementById('startBtn').disabled = true;
+  document.getElementById('cancelBtn').disabled = false;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollStatus, 1200);
+  pollStatus();
+}
+
+document.getElementById('cancelBtn').onclick = async () => {
+  if (!currentJobId) return;
+  document.getElementById('cancelBtn').disabled = true;
+  document.getElementById('progressText').textContent = 'در حال متوقف کردن پردازش...';
+  await apiFetch('/cancel/' + currentJobId, {method: 'POST'});
+};
+
+async function pollStatus() {
+  if (!currentJobId) return;
+  const data = await apiFetch('/status/' + currentJobId, {method: 'GET'});
+  if (!data.ok) return;
+
+  const percent = data.total > 0 ? Math.round((data.processed / data.total) * 100) : 0;
+  document.getElementById('progressBar').style.width = percent + '%';
+  document.getElementById('progressText').textContent =
+    `${data.processed} از ${data.total} عکس پردازش شد (${percent}%) — آخرین فایل: ${data.current_file || '-'}`;
+  document.getElementById('log').innerHTML = data.log.slice(-10).map(l => `<div>${l}</div>`).join('');
+
+  if (data.finished) {
+    clearInterval(pollTimer);
+    document.getElementById('startBtn').disabled = false;
+    document.getElementById('cancelBtn').disabled = true;
+    document.getElementById('spinner').style.display = 'none';
+    if (data.error) {
+      document.getElementById('errorMsg').textContent = data.error;
+      if (data.rate_limited && !window.__rateLimitAlertShown) {
+        window.__rateLimitAlertShown = true;
+        alert('⛔ محدودیت نرخ درخواست (Rate Limit)\n\n' + data.error);
+      }
+    } else {
+      document.getElementById('progressText').textContent += ' — پایان یافت ✔';
+    }
+  } else {
+    document.getElementById('spinner').style.display = 'inline-block';
+  }
+}
+
+// ادامه‌ی خودکار نمایش پیشرفت در صورت رفرش صفحه در حین پردازش
+(async function resumeJobIfActive() {
+  const data = await apiFetch('/current_job', {method: 'GET'});
+  if (data.ok && data.job_id) {
+    currentJobId = data.job_id;
+    beginPollingUI();
+  }
+})();
+
+// -------------------- لاگ سیستم --------------------
+async function pollSystemLog() {
+  try {
+    const data = await apiFetch('/system_log', {method: 'GET'});
+    if (data.ok) {
+      const el = document.getElementById('systemLog');
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 10;
+      el.textContent = data.lines.join('\n');
+      if (atBottom) el.scrollTop = el.scrollHeight;
+    }
+  } catch (e) { /* نادیده گرفته می‌شود */ }
+}
+setInterval(pollSystemLog, 2000);
+pollSystemLog();
+
+document.getElementById('clearLogBtn').onclick = async () => {
+  if (!confirm('لاگ سیستم پاک شود؟')) return;
+  await apiFetch('/clear_log', {method: 'POST'});
+  pollSystemLog();
+};
+{% endif %}
+</script>
+</body>
+</html>

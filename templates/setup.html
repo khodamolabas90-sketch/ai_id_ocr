@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>راه‌اندازی اولیه سامانه</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="auth-container">
+  <div class="card auth-card">
+    <h1>راه‌اندازی اولیه سامانه</h1>
+    <p>این اولین اجرای برنامه است. لطفا یک حساب کاربری «ادمین» بسازید. این
+       کاربر دسترسی کامل به سامانه از جمله مدیریت سایر کاربران را خواهد داشت.</p>
+    <label>نام کاربری ادمین</label>
+    <input type="text" id="username" autofocus>
+    <label>رمز عبور (حداقل ۸ کاراکتر)</label>
+    <input type="password" id="password">
+    <label>تکرار رمز عبور</label>
+    <input type="password" id="password2">
+    <button id="setupBtn">ایجاد حساب ادمین و ورود</button>
+    <p id="errorMsg" class="error"></p>
+  </div>
+</div>
+<script>
+const csrfToken = "{{ csrf_token }}";
+document.getElementById('setupBtn').onclick = async () => {
+  const username = document.getElementById('username').value;
+  const password = document.getElementById('password').value;
+  const password2 = document.getElementById('password2').value;
+  const errEl = document.getElementById('errorMsg');
+  if (password !== password2) {
+    errEl.textContent = 'رمز عبور و تکرار آن یکسان نیستند.';
+    return;
+  }
+  const res = await fetch('/setup', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+    body: JSON.stringify({username, password})
+  });
+  const data = await res.json();
+  if (data.ok) {
+    window.location.href = '/';
+  } else {
+    errEl.textContent = data.error;
+  }
+};
+</script>
+</body>
+</html>

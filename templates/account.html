@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>حساب کاربری</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="container">
+  <div class="top-nav">
+    <a href="/">&rarr; بازگشت</a>
+  </div>
+  <h1>حساب کاربری: {{ user.username }} ({{ user.role }})</h1>
+  <section class="card">
+    <h2>تغییر رمز عبور</h2>
+    <label>رمز عبور فعلی</label>
+    <input type="password" id="currentPassword">
+    <label>رمز عبور جدید (حداقل ۸ کاراکتر)</label>
+    <input type="password" id="newPassword">
+    <button id="changeBtn">تغییر رمز عبور</button>
+    <p id="msg"></p>
+  </section>
+</div>
+<script>
+const csrfToken = "{{ csrf_token }}";
+document.getElementById('changeBtn').onclick = async () => {
+  const res = await fetch('/account', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+    body: JSON.stringify({
+      current_password: document.getElementById('currentPassword').value,
+      new_password: document.getElementById('newPassword').value,
+    })
+  });
+  const data = await res.json();
+  const msg = document.getElementById('msg');
+  if (data.ok) {
+    msg.className = 'msg';
+    msg.textContent = '✔ رمز عبور با موفقیت تغییر کرد.';
+  } else {
+    msg.className = 'error';
+    msg.textContent = data.error;
+  }
+};
+</script>
+</body>
+</html>

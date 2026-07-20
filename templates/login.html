@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>ورود به سامانه</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="auth-container">
+  <div class="card auth-card">
+    <h1>ورود به سامانه</h1>
+    <label>نام کاربری</label>
+    <input type="text" id="username" autofocus>
+    <label>رمز عبور</label>
+    <input type="password" id="password">
+    <button id="loginBtn">ورود</button>
+    <p id="errorMsg" class="error"></p>
+  </div>
+</div>
+<script>
+const csrfToken = "{{ csrf_token }}";
+async function doLogin() {
+  const res = await fetch('/login', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+    body: JSON.stringify({
+      username: document.getElementById('username').value,
+      password: document.getElementById('password').value,
+    })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    window.location.href = '/';
+  } else {
+    document.getElementById('errorMsg').textContent = data.error;
+  }
+}
+document.getElementById('loginBtn').onclick = doLogin;
+document.getElementById('password').addEventListener('keydown', e => {
+  if (e.key === 'Enter') doLogin();
+});
+</script>
+</body>
+</html>

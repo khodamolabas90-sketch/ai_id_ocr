@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>مدیریت کاربران</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="container">
+  <div class="top-nav">
+    <a href="/">&rarr; بازگشت</a>
+  </div>
+  <h1>مدیریت کاربران</h1>
+
+  <section class="card">
+    <h2>افزودن کاربر جدید</h2>
+    <label>نام کاربری</label>
+    <input type="text" id="newUsername">
+    <label>رمز عبور (حداقل ۸ کاراکتر)</label>
+    <input type="password" id="newUserPassword">
+    <label>نقش</label>
+    <select id="newUserRole">
+      {% for r in roles %}
+      <option value="{{ r }}">{{ role_labels[r] }}</option>
+      {% endfor %}
+    </select>
+    <button id="createUserBtn">ایجاد کاربر</button>
+    <p id="createMsg"></p>
+  </section>
+
+  <section class="card">
+    <h2>لیست کاربران</h2>
+    <table class="simple-table" id="usersTable">
+      <thead>
+        <tr><th>نام کاربری</th><th>نقش</th><th>تاریخ ایجاد</th><th>عملیات</th></tr>
+      </thead>
+      <tbody>
+        {% for u in users_list %}
+        <tr data-username="{{ u.username }}">
+          <td>{{ u.username }}</td>
+          <td>
+            <select class="roleSelect">
+              {% for r in roles %}
+              <option value="{{ r }}" {% if r == u.role %}selected{% endif %}>{{ role_labels[r] }}</option>
+              {% endfor %}
+            </select>
+          </td>
+          <td>{{ u.created_at }}</td>
+          <td>
+            <button type="button" class="secondary saveRoleBtn">ذخیره نقش</button>
+            <button type="button" class="secondary resetPassBtn">بازنشانی رمز</button>
+            {% if u.username != user.username %}
+            <button type="button" class="danger deleteUserBtn">حذف</button>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+
+<script>
+const csrfToken = "{{ csrf_token }}";
+
+async function apiCall(url, method, body) {
+  const res = await fetch(url, {
+    method,
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return res.json();
+}
+
+document.getElementById('createUserBtn').onclick = async () => {
+  const data = await apiCall('/api/users', 'POST', {
+    username: document.getElementById('newUsername').value,
+    password: document.getElementById('newUserPassword').value,
+    role: document.getElementById('newUserRole').value,
+  });
+  const msg = document.getElementById('createMsg');
+  if (data.ok) {
+    location.reload();
+  } else {
+    msg.className = 'error';
+    msg.textContent = data.error;
+  }
+};
+
+document.querySelectorAll('.saveRoleBtn').forEach(btn => {
+  btn.onclick = async () => {
+    const row = btn.closest('tr');
+    const username = row.getAttribute('data-username');
+    const role = row.querySelector('.roleSelect').value;
+    const data = await apiCall(`/api/users/${encodeURIComponent(username)}/role`, 'POST', {role});
+    alert(data.ok ? 'نقش بروزرسانی شد.' : data.error);
+    if (data.ok) location.reload();
+  };
+});
+
+document.querySelectorAll('.resetPassBtn').forEach(btn => {
+  btn.onclick = async () => {
+    const row = btn.closest('tr');
+    const username = row.getAttribute('data-username');
+    const newPass = prompt(`رمز عبور جدید برای «${username}» (حداقل ۸ کاراکتر):`);
+    if (!newPass) return;
+    const data = await apiCall(`/api/users/${encodeURIComponent(username)}/reset_password`, 'POST', {new_password: newPass});
+    alert(data.ok ? 'رمز عبور بازنشانی شد.' : data.error);
+  };
+});
+
+document.querySelectorAll('.deleteUserBtn').forEach(btn => {
+  btn.onclick = async () => {
+    const row = btn.closest('tr');
+    const username = row.getAttribute('data-username');
+    if (!confirm(`کاربر «${username}» حذف شود؟`)) return;
+    const data = await apiCall(`/api/users/${encodeURIComponent(username)}`, 'DELETE');
+    if (data.ok) {
+      row.remove();
+    } else {
+      alert(data.error);
+    }
+  };
+});
+</script>
+</body>
+</html>

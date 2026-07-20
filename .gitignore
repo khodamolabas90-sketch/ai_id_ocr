@@ -1,0 +1,6 @@
+__pycache__/
+llm_providers/__pycache__/
+app.log
+database.xlsx
+settings.json
+users.json
