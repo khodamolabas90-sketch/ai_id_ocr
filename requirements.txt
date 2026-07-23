@@ -8,7 +8,3 @@ openpyxl>=3.1.2
 jdatetime>=5.0.0
 waitress>=3.0.0
 pyinstaller>=6.6.0
-# Legacy SDK for Windows 7 (which uses Python 3.8)
-google-generativeai==0.5.4; python_version <= "3.8"
-# Modern SDK for Windows 10/11 (which uses Python 3.9+)
-google-genai>=0.3.0; python_version >= "3.9"
