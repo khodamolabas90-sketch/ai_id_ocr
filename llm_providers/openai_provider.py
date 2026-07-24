@@ -21,6 +21,29 @@ KNOWN_MODELS = [
 logger = common.logger
 
 
+def _usage(response) -> dict:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {}
+    prompt_details = getattr(usage, "prompt_tokens_details", None)
+    return {
+        "input_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
+        "output_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+        "cache_tokens": int(
+            getattr(prompt_details, "cached_tokens", 0) or 0
+        ),
+        "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
+    }
+
+
+def _output_limit(image_count: int, runtime_options: dict) -> int:
+    try:
+        per_image = int(runtime_options.get("max_output_tokens_per_image", 512))
+    except (TypeError, ValueError):
+        per_image = 512
+    return min(8192, max(512, min(2048, max(256, per_image)) * image_count))
+
+
 def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
     client = OpenAI(api_key=api_key, timeout=timeout_seconds)
     content = [
@@ -52,13 +75,17 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
         )
         raw = response.choices[0].message.content or ""
     except Exception as exc:
-        safe_error = common.redact_secret(exc, api_key)
+        safe_exception = common.provider_exception(exc, api_key)
         model_exchange_log.log_response(
-            PROVIDER_ID, model, safe_error, request_kind="preflight", status="error"
+            PROVIDER_ID,
+            model,
+            str(safe_exception),
+            request_kind="preflight",
+            status="error",
         )
-        raise RuntimeError(safe_error) from exc
+        raise safe_exception from exc
     model_exchange_log.log_response(
-        PROVIDER_ID, model, raw, request_kind="preflight"
+        PROVIDER_ID, model, raw, request_kind="preflight", usage=_usage(response)
     )
     if not raw and not response.choices:
         raise RuntimeError("مدل در آزمون پیش‌پرواز هیچ پاسخی برنگرداند.")
@@ -67,7 +94,9 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
 
 def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
               timeout_seconds: float = 120, cancel_event=None,
-              system_prompt: str = "", caravan_names=None) -> dict:
+              system_prompt: str = "", caravan_names=None,
+              runtime_options=None) -> dict:
+    runtime_options = runtime_options or {}
     client = OpenAI(api_key=api_key, timeout=timeout_seconds)
 
     content = [{"type": "text", "text": system_prompt or common.DEFAULT_SYSTEM_PROMPT}]
@@ -109,12 +138,15 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 messages=[{"role": "user", "content": content}],
                 response_format=response_format,
                 temperature=0,
+                max_tokens=_output_limit(len(images), runtime_options),
                 timeout=timeout_seconds,
             )
         except Exception as exc:
-            safe_error = common.redact_secret(exc, api_key)
-            model_exchange_log.log_response(PROVIDER_ID, model, safe_error, status="error")
-            raise RuntimeError(safe_error) from exc
+            safe_exception = common.provider_exception(exc, api_key)
+            model_exchange_log.log_response(
+                PROVIDER_ID, model, str(safe_exception), status="error"
+            )
+            raise safe_exception from exc
 
         elapsed = time.monotonic() - started
         message = response.choices[0].message
@@ -128,7 +160,9 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
             )
 
         raw_text = message.content or ""
-        model_exchange_log.log_response(PROVIDER_ID, model, raw_text)
+        model_exchange_log.log_response(
+            PROVIDER_ID, model, raw_text, usage=_usage(response)
+        )
         speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
         logger.info(
             f"[OpenAI] پاسخ در {elapsed:.1f} ثانیه دریافت شد "
