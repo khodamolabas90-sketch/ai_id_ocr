@@ -11,13 +11,15 @@ from . import common
 
 PROVIDER_ID = "gemini"
 LABEL_FA = "Gemini (Google)"
-DEFAULT_MODEL = "gemini-2.5-pro"
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
 KNOWN_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3.1-pro-preview",
-    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3-pro-image",
+    "gemini-2.5-pro",
 ]
 
 logger = common.logger
@@ -29,6 +31,63 @@ def _url(api_key: str, model: str) -> str:
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model}:generateContent?key={api_key}"
     )
+
+
+def _thinking_config(model: str) -> dict:
+    """کمترین سطح Thinking مجاز هر خانواده را اعمال می‌کند."""
+    normalized = model.lower()
+    if "2.5-pro" in normalized:
+        return {"thinkingBudget": 128}
+    if "2.5-" in normalized:
+        return {"thinkingBudget": 0}
+    if "3.1-pro" in normalized or "3-pro" in normalized:
+        return {"thinkingLevel": "low"}
+    if normalized.startswith("gemini-3"):
+        return {"thinkingLevel": "minimal"}
+    return {}
+
+
+def _generation_config(model: str, image_count: int, runtime_options: dict) -> dict:
+    try:
+        per_image = int(runtime_options.get("max_output_tokens_per_image", 512))
+    except (TypeError, ValueError):
+        per_image = 512
+    per_image = min(2048, max(256, per_image))
+    max_output_tokens = min(8192, max(512, per_image * max(1, image_count)))
+
+    resolution = str(
+        runtime_options.get("gemini_media_resolution", "medium")
+    ).strip().lower()
+    if resolution not in {"low", "medium", "high"}:
+        resolution = "medium"
+
+    config = {
+        "maxOutputTokens": max_output_tokens,
+        "mediaResolution": f"MEDIA_RESOLUTION_{resolution.upper()}",
+        "responseMimeType": "application/json",
+        "responseSchema": _GEMINI_SCHEMA,
+    }
+    thinking = _thinking_config(model)
+    if thinking:
+        config["thinkingConfig"] = thinking
+    # دمای پیش‌فرض برای Gemini 3 حفظ می‌شود؛ دمای بسیار پایین می‌تواند
+    # باعث loop یا افت کیفیت شود. روی نسل 2.5 برای OCR قطعی‌تر نگه می‌داریم.
+    if not model.lower().startswith("gemini-3"):
+        config["temperature"] = 0.0
+    return config
+
+
+def _usage_metadata(response_data: dict) -> dict:
+    usage = response_data.get("usageMetadata") or {}
+    if not usage:
+        return {}
+    return {
+        "input_tokens": int(usage.get("promptTokenCount") or 0),
+        "output_tokens": int(usage.get("candidatesTokenCount") or 0),
+        "cache_tokens": int(usage.get("cachedContentTokenCount") or 0),
+        "thinking_tokens": int(usage.get("thoughtsTokenCount") or 0),
+        "total_tokens": int(usage.get("totalTokenCount") or 0),
+    }
 
 
 def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
@@ -45,7 +104,16 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
                 },
             ]
         }],
-        "generationConfig": {"temperature": 0, "maxOutputTokens": 3},
+        "generationConfig": {
+            # برای مدل‌های Pro باید حداقل بودجهٔ Thinking (۱۲۸) نیز در
+            # سقف جا شود؛ پاسخ واقعی همچنان فقط «OK» است.
+            "maxOutputTokens": 256,
+            "mediaResolution": "MEDIA_RESOLUTION_LOW",
+            **(
+                {"thinkingConfig": _thinking_config(model)}
+                if _thinking_config(model) else {}
+            ),
+        },
     }
     model_exchange_log.log_request(
         PROVIDER_ID,
@@ -65,21 +133,36 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
             timeout=(10, timeout_seconds),
         )
     except Exception as exc:
-        safe_error = common.redact_secret(exc, api_key)
+        safe_exception = common.provider_exception(exc, api_key)
         model_exchange_log.log_response(
-            PROVIDER_ID, model, safe_error, request_kind="preflight", status="error"
+            PROVIDER_ID,
+            model,
+            str(safe_exception),
+            request_kind="preflight",
+            status="error",
         )
-        raise RuntimeError(safe_error) from exc
+        raise safe_exception from exc
+    if response.status_code != 200:
+        model_exchange_log.log_response(
+            PROVIDER_ID,
+            model,
+            response.text,
+            request_kind="preflight",
+            status="error",
+        )
+        raise common.ProviderHTTPError(
+            response.status_code,
+            f"HTTP {response.status_code}: {response.text}",
+            raw_response=response.text,
+        )
+    data = response.json()
     model_exchange_log.log_response(
         PROVIDER_ID,
         model,
         response.text,
         request_kind="preflight",
-        status="ok" if response.status_code == 200 else "error",
+        usage=_usage_metadata(data),
     )
-    if response.status_code != 200:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text}")
-    data = response.json()
     if not data.get("candidates"):
         raise RuntimeError(f"پاسخ آزمون مدل فاقد candidates بود: {response.text}")
     return True
@@ -87,7 +170,9 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
 
 def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
               timeout_seconds: float = 120, cancel_event=None,
-              system_prompt: str = "", caravan_names=None) -> dict:
+              system_prompt: str = "", caravan_names=None,
+              runtime_options=None) -> dict:
+    runtime_options = runtime_options or {}
     parts = [{"text": system_prompt or common.DEFAULT_SYSTEM_PROMPT}]
     total_bytes = 0
     for image in images:
@@ -102,22 +187,17 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
             }
         })
 
+    generation_config = _generation_config(
+        model, len(images), runtime_options
+    )
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.0,
-            "responseMimeType": "application/json",
-            "responseSchema": _GEMINI_SCHEMA,
-        },
+        "generationConfig": generation_config,
     }
     request_summary = {
         "system_prompt": system_prompt,
         "images": [common.image_log_descriptor(image) for image in images],
-        "generationConfig": {
-            "temperature": 0.0,
-            "responseMimeType": "application/json",
-            "responseSchema": _GEMINI_SCHEMA,
-        },
+        "generationConfig": generation_config,
     }
 
     logger.info(
@@ -136,16 +216,19 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 timeout=(10, timeout_seconds),
             )
         except Exception as exc:
-            safe_error = common.redact_secret(exc, api_key)
-            model_exchange_log.log_response(PROVIDER_ID, model, safe_error, status="error")
-            raise RuntimeError(safe_error) from exc
+            safe_exception = common.provider_exception(exc, api_key)
+            model_exchange_log.log_response(
+                PROVIDER_ID, model, str(safe_exception), status="error"
+            )
+            raise safe_exception from exc
 
         elapsed = time.monotonic() - started
         if response.status_code != 200:
             model_exchange_log.log_response(
                 PROVIDER_ID, model, response.text, status="error"
             )
-            raise common.ModelResponseError(
+            raise common.ProviderHTTPError(
+                response.status_code,
                 f"خطای API گوگل (کد {response.status_code}): {response.text}",
                 raw_response=response.text,
             )
@@ -162,7 +245,12 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 f"خروجی مدل قابل خواندن نبود: {exc}", raw_response=raw_dump
             ) from exc
 
-        model_exchange_log.log_response(PROVIDER_ID, model, raw_text)
+        model_exchange_log.log_response(
+            PROVIDER_ID,
+            model,
+            raw_text,
+            usage=_usage_metadata(response_data),
+        )
         speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
         logger.info(
             f"[Gemini REST] پاسخ در {elapsed:.1f} ثانیه دریافت شد "
