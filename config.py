@@ -3,6 +3,7 @@
 اندازه دسته پردازش و کلید امنیتی نشست (Session Secret Key).
 تنظیمات درون یک فایل JSON کنار فایل اجرایی ذخیره می‌شود.
 """
+import hashlib
 import json
 import os
 import secrets
@@ -24,11 +25,24 @@ def get_base_dir():
 BASE_DIR = get_base_dir()
 CONFIG_PATH = os.path.join(BASE_DIR, "settings.json")
 
+# نسخه‌های قبلی متن بلند پیش‌فرض را هنگام ذخیرهٔ فرم به‌عنوان main_prompt
+# نگه می‌داشتند. این اثرانگشت فقط همان متن دقیق و دست‌نخورده را تشخیص می‌دهد؛
+# بنابراین پرامپت‌های واقعاً سفارشی کاربر هرگز بازنویسی نمی‌شوند.
+_LEGACY_BUNDLED_PROMPT_SHA256 = (
+    "845d9af8cfe722520b12284e072a1b3e7283291cc3c542fd53a8766aa8edab65"
+)
+
 DEFAULT_SETTINGS = {
     "llm_provider": "gemini",
     "provider_priority": ["gemini"],
+    # هر اولویت، مدل مستقل خودش را دارد؛ در نتیجه یک پرووایدر می‌تواند
+    # چند بار با مدل‌های متفاوت در زنجیرهٔ fallback حضور داشته باشد.
+    "model_priority": [
+        {"provider": "gemini", "model": "gemini-3.1-flash-lite"},
+    ],
     "providers": {
-        "gemini": {"api_key": "", "model": "gemini-2.5-pro"},
+        # model برای سازگاری با settings.json نسخه‌های قبلی نگه داشته می‌شود.
+        "gemini": {"api_key": "", "model": "gemini-3.1-flash-lite"},
         "openai": {"api_key": "", "model": "gpt-4o"},
         "anthropic": {"api_key": "", "model": "claude-sonnet-5"},
     },
@@ -36,9 +50,14 @@ DEFAULT_SETTINGS = {
     "parallel_workers": 3,
     "request_timeout_seconds": 120,
     "max_image_size_mb": 1.5,
-    "max_attempts_per_model": 4,
+    "max_attempts_per_model": 2,
     # برای سازگاری با فایل‌های تنظیمات نسخه‌های قدیمی نگه داشته می‌شود.
-    "max_retries": 4,
+    "max_retries": 2,
+    # رزولوشن medium برای OCR خوانا است و در Gemini 3 حدود نصف high
+    # توکن تصویری مصرف می‌کند. کاربر در صورت نیاز می‌تواند آن را تغییر دهد.
+    "gemini_media_resolution": "medium",
+    # سقف خروجی متناسب با تعداد تصاویر هر دسته محاسبه می‌شود.
+    "max_output_tokens_per_image": 512,
     "caravan_names": [],
     # رشتهٔ خالی یعنی استفاده از پرامپت استاندارد داخل llm_providers/common.py
     "main_prompt": "",
@@ -64,11 +83,34 @@ def load_settings():
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
             merged = _deep_merge(DEFAULT_SETTINGS, data)
+            saved_prompt = str(data.get("main_prompt") or "").strip()
+            if (
+                saved_prompt
+                and hashlib.sha256(saved_prompt.encode("utf-8")).hexdigest()
+                == _LEGACY_BUNDLED_PROMPT_SHA256
+            ):
+                # رشتهٔ خالی باعث استفاده از پرامپت کوتاه و بهینهٔ نسخهٔ
+                # جاری می‌شود و در ذخیرهٔ بعدی نیز به شکل جدید ثبت خواهد شد.
+                merged["main_prompt"] = ""
             # مهاجرت بی‌وقفه از تنظیمات تک‌پرووایدری نسخه‌های قدیمی.
             if "provider_priority" not in data:
                 merged["provider_priority"] = [
                     data.get("llm_provider", DEFAULT_SETTINGS["llm_provider"])
                 ]
+            if "model_priority" not in data:
+                migrated_priorities = []
+                for provider_id in merged.get("provider_priority") or []:
+                    provider_id = str(provider_id or "").strip()
+                    if not provider_id:
+                        continue
+                    provider_settings = merged.get("providers", {}).get(
+                        provider_id, {}
+                    )
+                    migrated_priorities.append({
+                        "provider": provider_id,
+                        "model": str(provider_settings.get("model", "")).strip(),
+                    })
+                merged["model_priority"] = migrated_priorities
             if "max_attempts_per_model" not in data and "max_retries" in data:
                 merged["max_attempts_per_model"] = data["max_retries"]
             return merged
