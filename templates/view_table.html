@@ -16,11 +16,13 @@
     <button type="button" class="secondary" id="refreshBtn">بروزرسانی</button>
     <span id="rowCount" class="msg"></span>
   </div>
+  {% if editable %}
+  <p class="hint">برای تغییر یک ردیف «ویرایش» را بزنید. حذف، دائمی و غیرقابل‌بازگشت است.</p>
+  {% endif %}
+  <p id="tableMessage" class="error"></p>
   <div class="table-scroll">
     <table class="data-table" id="dataTable">
-      <thead>
-        <tr id="headerRow"></tr>
-      </thead>
+      <thead><tr id="headerRow"></tr></thead>
       <tbody id="tableBody"></tbody>
     </table>
   </div>
@@ -40,8 +42,12 @@
 
 <script>
 const API_URL = "{{ api_url }}";
+const IS_PEOPLE = {{ 'true' if is_people else 'false' }};
+const CAN_EDIT = {{ 'true' if editable else 'false' }};
+const csrfToken = "{{ csrf_token }}";
 let allHeaders = [];
 let allRows = [];
+let filenameHeader = null;
 const columnFilters = {};
 let globalQuery = "";
 let sortCol = null;
@@ -52,12 +58,28 @@ function cellText(cell) {
   return cell === null || cell === undefined ? "" : String(cell);
 }
 
+async function jsonFetch(url, options = {}) {
+  options.headers = Object.assign(
+    {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+    options.headers || {}
+  );
+  const response = await fetch(url, options);
+  return response.json();
+}
+
 async function loadData() {
-  const res = await fetch(API_URL);
-  const data = await res.json();
-  if (!data.ok) return;
-  allHeaders = data.headers;
-  allRows = data.rows;
+  const data = await jsonFetch(API_URL);
+  if (!data.ok) {
+    document.getElementById('tableMessage').textContent = data.error || 'خواندن جدول ناموفق بود.';
+    return;
+  }
+  allHeaders = data.headers || [];
+  filenameHeader = data.filename_header || null;
+  const ids = data.row_ids || [];
+  allRows = (data.rows || []).map((cells, index) => ({
+    cells,
+    rowId: ids[index] || null,
+  }));
   buildHeader();
   renderRows();
 }
@@ -65,116 +87,108 @@ async function loadData() {
 function buildHeader() {
   const headerRow = document.getElementById('headerRow');
   headerRow.innerHTML = '';
-  allHeaders.forEach((h, idx) => {
+  allHeaders.forEach((header, index) => {
     const th = document.createElement('th');
     th.className = 'col-header-cell';
 
-    const titleSpan = document.createElement('span');
-    titleSpan.className = 'col-title';
-    titleSpan.textContent = h;
-    titleSpan.title = 'کلیک برای مرتب‌سازی';
-    titleSpan.addEventListener('click', () => toggleSort(idx));
+    const title = document.createElement('span');
+    title.className = 'col-title';
+    title.textContent = header;
+    title.title = 'کلیک برای مرتب‌سازی';
+    title.onclick = () => toggleSort(index);
 
-    const sortSpan = document.createElement('span');
-    sortSpan.className = 'sort-indicator';
-    sortSpan.id = `sort-ind-${idx}`;
-    if (sortCol === idx) {
-      sortSpan.textContent = sortDir === 'asc' ? ' ▲' : ' ▼';
+    const sort = document.createElement('span');
+    sort.className = 'sort-indicator';
+    if (sortCol === index) sort.textContent = sortDir === 'asc' ? ' ▲' : ' ▼';
+
+    const filter = document.createElement('button');
+    filter.type = 'button';
+    filter.className = 'col-filter-btn';
+    filter.textContent = '▼';
+    filter.title = 'فیلتر ستون';
+    filter.onclick = event => {
+      event.stopPropagation();
+      openFilterDropdown(index, filter);
+    };
+    if (columnFilters[index] && columnFilters[index].size > 0) {
+      filter.classList.add('active');
     }
 
-    const filterBtn = document.createElement('button');
-    filterBtn.type = 'button';
-    filterBtn.className = 'col-filter-btn';
-    filterBtn.textContent = '▼';
-    filterBtn.title = 'فیلتر ستون';
-    filterBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openFilterDropdown(idx, filterBtn);
-    });
-    if (columnFilters[idx] && columnFilters[idx].size > 0) {
-      filterBtn.classList.add('active');
-    }
-
-    th.appendChild(titleSpan);
-    th.appendChild(sortSpan);
-    th.appendChild(filterBtn);
+    th.append(title, sort, filter);
     headerRow.appendChild(th);
   });
+
+  if (CAN_EDIT) {
+    const actions = document.createElement('th');
+    actions.textContent = 'عملیات';
+    actions.className = 'actions-column';
+    headerRow.appendChild(actions);
+  }
 }
 
-function toggleSort(idx) {
-  if (sortCol === idx) {
-    sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-  } else {
-    sortCol = idx;
+function toggleSort(index) {
+  if (sortCol === index) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+  else {
+    sortCol = index;
     sortDir = 'asc';
   }
   buildHeader();
   renderRows();
 }
 
-function getUniqueValues(colIdx) {
+function getUniqueValues(column) {
   const values = new Set();
-  allRows.forEach(row => {
-    const t = cellText(row[colIdx]).trim();
-    values.add(t === '' ? '(خالی)' : t);
+  allRows.forEach(item => {
+    const text = cellText(item.cells[column]).trim();
+    values.add(text === '' ? '(خالی)' : text);
   });
   return [...values].sort((a, b) => a.localeCompare(b, 'fa'));
 }
 
-function openFilterDropdown(colIdx, anchorBtn) {
-  activeFilterCol = colIdx;
+function openFilterDropdown(column, anchor) {
+  activeFilterCol = column;
   const dropdown = document.getElementById('filterDropdown');
-  const valuesDiv = document.getElementById('filterValues');
-  const searchInput = document.getElementById('filterSearch');
-  const selectAllCb = document.getElementById('filterSelectAll');
+  const valuesWrap = document.getElementById('filterValues');
+  const search = document.getElementById('filterSearch');
+  const selectAll = document.getElementById('filterSelectAll');
+  valuesWrap.innerHTML = '';
+  search.value = '';
 
-  valuesDiv.innerHTML = '';
-  searchInput.value = '';
-
-  const uniqueVals = getUniqueValues(colIdx);
-  const currentFilter = columnFilters[colIdx];
-
-  uniqueVals.forEach(val => {
+  const uniqueValues = getUniqueValues(column);
+  const current = columnFilters[column];
+  uniqueValues.forEach(value => {
     const label = document.createElement('label');
     label.className = 'filter-value-item';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.value = val;
-    cb.className = 'filter-value-cb';
-    if (!currentFilter) {
-      cb.checked = true;
-    } else {
-      cb.checked = currentFilter.has(val);
-    }
-    label.appendChild(cb);
-    label.appendChild(document.createTextNode(' ' + val));
-    valuesDiv.appendChild(label);
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = value;
+    checkbox.className = 'filter-value-cb';
+    checkbox.checked = !current || current.has(value);
+    label.append(checkbox, document.createTextNode(' ' + value));
+    valuesWrap.appendChild(label);
   });
 
-  selectAllCb.checked = !currentFilter || currentFilter.size === uniqueVals.length;
-  selectAllCb.onchange = () => {
-    valuesDiv.querySelectorAll('.filter-value-cb').forEach(cb => {
-      cb.checked = selectAllCb.checked;
+  selectAll.checked = !current || current.size === uniqueValues.length;
+  selectAll.onchange = () => {
+    valuesWrap.querySelectorAll('.filter-value-cb').forEach(checkbox => {
+      checkbox.checked = selectAll.checked;
+    });
+  };
+  search.oninput = () => {
+    const query = search.value.toLocaleLowerCase('fa');
+    valuesWrap.querySelectorAll('.filter-value-item').forEach(label => {
+      label.style.display = label.textContent.toLocaleLowerCase('fa').includes(query)
+        ? '' : 'none';
     });
   };
 
-  searchInput.oninput = () => {
-    const q = searchInput.value.toLowerCase();
-    valuesDiv.querySelectorAll('.filter-value-item').forEach(label => {
-      const text = label.textContent.toLowerCase();
-      label.style.display = text.includes(q) ? '' : 'none';
-    });
-  };
-
-  const rect = anchorBtn.getBoundingClientRect();
+  const rect = anchor.getBoundingClientRect();
   dropdown.style.top = (rect.bottom + window.scrollY + 2) + 'px';
-  dropdown.style.left = (rect.left + window.scrollX - 180) + 'px';
+  dropdown.style.left = Math.max(8, rect.left + window.scrollX - 180) + 'px';
   dropdown.classList.remove('hidden');
-
   document.getElementById('filterApplyBtn').onclick = applyColumnFilter;
   document.getElementById('filterClearBtn').onclick = () => {
-    delete columnFilters[colIdx];
+    delete columnFilters[column];
     dropdown.classList.add('hidden');
     buildHeader();
     renderRows();
@@ -182,89 +196,179 @@ function openFilterDropdown(colIdx, anchorBtn) {
 }
 
 function applyColumnFilter() {
-  const valuesDiv = document.getElementById('filterValues');
-  const allCbs = valuesDiv.querySelectorAll('.filter-value-cb');
+  const checkboxes = document.querySelectorAll('#filterValues .filter-value-cb');
   const checked = new Set();
   let allChecked = true;
-  allCbs.forEach(cb => {
-    if (cb.checked) checked.add(cb.value);
+  checkboxes.forEach(checkbox => {
+    if (checkbox.checked) checked.add(checkbox.value);
     else allChecked = false;
   });
-
-  if (allChecked || checked.size === 0) {
-    delete columnFilters[activeFilterCol];
-  } else {
-    columnFilters[activeFilterCol] = checked;
-  }
-
+  if (allChecked || checked.size === 0) delete columnFilters[activeFilterCol];
+  else columnFilters[activeFilterCol] = checked;
   document.getElementById('filterDropdown').classList.add('hidden');
   buildHeader();
   renderRows();
 }
 
 function compareValues(a, b) {
-  const sa = cellText(a);
-  const sb = cellText(b);
-  const na = parseFloat(sa.replace(/,/g, ''));
-  const nb = parseFloat(sb.replace(/,/g, ''));
-  if (!isNaN(na) && !isNaN(nb) && sa !== '' && sb !== '') {
-    return na - nb;
+  const left = cellText(a);
+  const right = cellText(b);
+  const leftNumber = parseFloat(left.replace(/,/g, ''));
+  const rightNumber = parseFloat(right.replace(/,/g, ''));
+  if (!Number.isNaN(leftNumber) && !Number.isNaN(rightNumber) && left && right) {
+    return leftNumber - rightNumber;
   }
-  return sa.localeCompare(sb, 'fa', { numeric: true });
+  return left.localeCompare(right, 'fa', {numeric: true});
 }
 
 function getFilteredRows() {
-  let rows = allRows.slice();
-
+  const rows = allRows.slice();
   if (sortCol !== null) {
     rows.sort((a, b) => {
-      const cmp = compareValues(a[sortCol], b[sortCol]);
-      return sortDir === 'asc' ? cmp : -cmp;
+      const comparison = compareValues(a.cells[sortCol], b.cells[sortCol]);
+      return sortDir === 'asc' ? comparison : -comparison;
     });
   }
-
-  return rows.filter(row => {
-    for (const [idx, allowed] of Object.entries(columnFilters)) {
-      if (!allowed || allowed.size === 0) continue;
-      const val = cellText(row[idx]).trim();
-      const key = val === '' ? '(خالی)' : val;
-      if (!allowed.has(key)) return false;
+  return rows.filter(item => {
+    for (const [index, allowed] of Object.entries(columnFilters)) {
+      const value = cellText(item.cells[index]).trim();
+      if (!allowed.has(value === '' ? '(خالی)' : value)) return false;
     }
     if (globalQuery) {
-      const rowText = row.map(c => cellText(c).toLowerCase()).join(' ');
-      if (!rowText.includes(globalQuery)) return false;
+      const text = item.cells.map(cell => cellText(cell).toLocaleLowerCase('fa')).join(' ');
+      if (!text.includes(globalQuery)) return false;
     }
     return true;
   });
 }
 
-function renderRows() {
-  const tbody = document.getElementById('tableBody');
-  tbody.innerHTML = '';
-  const filtered = getFilteredRows();
+function addImageButton(cell, item) {
+  const filename = document.createElement('span');
+  filename.textContent = cellText(cell);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'tiny-button image-open-button';
+  button.textContent = 'باز کردن تصویر';
+  button.onclick = () => window.open(
+    `/api/table/people/${encodeURIComponent(item.rowId)}/image`,
+    '_blank'
+  );
+  return [filename, button];
+}
 
-  filtered.forEach(row => {
-    const tr = document.createElement('tr');
-    row.forEach(cell => {
+function renderRows() {
+  const body = document.getElementById('tableBody');
+  body.innerHTML = '';
+  const filtered = getFilteredRows();
+  const filenameIndex = allHeaders.indexOf(filenameHeader);
+
+  filtered.forEach(item => {
+    const row = document.createElement('tr');
+    item.cells.forEach((cell, index) => {
       const td = document.createElement('td');
+      td.dataset.col = index;
       const text = cellText(cell);
-      td.textContent = text;
-      if (text.trim() === 'خطا') {
-        td.classList.add('cell-error');
+      if (IS_PEOPLE && index === filenameIndex && item.rowId) {
+        td.className = 'filename-cell';
+        td.append(...addImageButton(cell, item));
+      } else {
+        td.textContent = text;
       }
-      tr.appendChild(td);
+      if (text.trim() === 'خطا') td.classList.add('cell-error');
+      row.appendChild(td);
     });
-    tbody.appendChild(tr);
+    if (CAN_EDIT) row.appendChild(buildActionCell(row, item));
+    body.appendChild(row);
   });
 
   document.getElementById('rowCount').textContent =
     `${filtered.length} از ${allRows.length} ردیف نمایش داده شد`;
 }
 
+function buildActionCell(row, item) {
+  const cell = document.createElement('td');
+  cell.className = 'row-actions';
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'tiny-button';
+  edit.textContent = 'ویرایش';
+  edit.onclick = () => beginRowEdit(row, item, cell);
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'tiny-button danger';
+  remove.textContent = 'حذف دائمی';
+  remove.onclick = () => deleteRow(item);
+  cell.append(edit, remove);
+  return cell;
+}
+
+function beginRowEdit(row, item, actionCell) {
+  row.querySelectorAll('td[data-col]').forEach(td => {
+    const index = Number(td.dataset.col);
+    td.classList.remove('cell-error', 'filename-cell');
+    td.innerHTML = '';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'cell-edit-input';
+    input.value = cellText(item.cells[index]);
+    input.dataset.col = index;
+    td.appendChild(input);
+  });
+  actionCell.innerHTML = '';
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'tiny-button';
+  save.textContent = 'ذخیره';
+  save.onclick = async () => {
+    const changes = {};
+    row.querySelectorAll('.cell-edit-input').forEach(input => {
+      changes[allHeaders[Number(input.dataset.col)]] = input.value;
+    });
+    save.disabled = true;
+    const data = await jsonFetch(
+      `/api/table/people/${encodeURIComponent(item.rowId)}`,
+      {method: 'PATCH', body: JSON.stringify({changes})}
+    );
+    if (!data.ok) {
+      document.getElementById('tableMessage').textContent = data.error || 'ویرایش ناموفق بود.';
+      save.disabled = false;
+      return;
+    }
+    document.getElementById('tableMessage').textContent = '';
+    await loadData();
+  };
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'tiny-button secondary';
+  cancel.textContent = 'انصراف';
+  cancel.onclick = renderRows;
+  actionCell.append(save, cancel);
+}
+
+async function deleteRow(item) {
+  const nameIndex = allHeaders.indexOf('نام');
+  const familyIndex = allHeaders.indexOf('نام خانوادگی');
+  const person = `${cellText(item.cells[nameIndex])} ${cellText(item.cells[familyIndex])}`.trim();
+  if (!confirm(`ردیف «${person || item.rowId}» برای همیشه حذف شود؟ این کار قابل‌بازگشت نیست.`)) {
+    return;
+  }
+  const data = await jsonFetch(
+    `/api/table/people/${encodeURIComponent(item.rowId)}`,
+    {method: 'DELETE', body: '{}'}
+  );
+  if (!data.ok) {
+    document.getElementById('tableMessage').textContent = data.error || 'حذف ناموفق بود.';
+    return;
+  }
+  document.getElementById('tableMessage').textContent = '';
+  await loadData();
+}
+
 function clearAllFilters() {
   globalQuery = '';
   document.getElementById('globalSearch').value = '';
-  for (const key of Object.keys(columnFilters)) delete columnFilters[key];
+  Object.keys(columnFilters).forEach(key => delete columnFilters[key]);
   sortCol = null;
   sortDir = 'asc';
   document.getElementById('filterDropdown').classList.add('hidden');
@@ -272,22 +376,20 @@ function clearAllFilters() {
   renderRows();
 }
 
-document.getElementById('globalSearch').addEventListener('input', (e) => {
-  globalQuery = e.target.value.toLowerCase();
+document.getElementById('globalSearch').oninput = event => {
+  globalQuery = event.target.value.toLocaleLowerCase('fa');
   renderRows();
-});
+};
 document.getElementById('refreshBtn').onclick = loadData;
 document.getElementById('clearFiltersBtn').onclick = clearAllFilters;
-
-document.addEventListener('click', (e) => {
+document.addEventListener('click', event => {
   const dropdown = document.getElementById('filterDropdown');
   if (!dropdown.classList.contains('hidden') &&
-      !dropdown.contains(e.target) &&
-      !e.target.classList.contains('col-filter-btn')) {
+      !dropdown.contains(event.target) &&
+      !event.target.classList.contains('col-filter-btn')) {
     dropdown.classList.add('hidden');
   }
 });
-
 loadData();
 </script>
 </body>

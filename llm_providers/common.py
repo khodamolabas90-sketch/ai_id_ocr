@@ -3,12 +3,16 @@
 پرامپت یکسان، شمای JSON یکسان، پس‌پردازش یکسان (فارسی‌سازی، تاریخ شمسی، "خطا")
 و مهم‌تر از همه: یک مکانیزم Timeout واقعی و تضمینی که اجازه نمی‌دهد هیچ
 تماس شبکه‌ای برای همیشه بدون پاسخ بماند، به‌علاوه تشخیص محدودیت نرخ درخواست
-(Rate Limit) برای توقف کامل و فوری پردازش.
+(Rate Limit) برای توقف تلاش روی همان مدل و رفتن به اولویت بعدی.
 """
 import base64
+import io
+import json
 import re
 import threading
 import time
+
+from PIL import Image, ImageDraw
 
 import applog
 import date_utils
@@ -31,9 +35,9 @@ RESPONSE_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "image_index": {
-                        "type": "integer",
-                        "description": "Sequential index of the image in this message, starting from 0",
+                    "image_id": {
+                        "type": "string",
+                        "description": "Copy the exact immutable IMAGE_ID printed immediately before this image",
                     },
                     "first_name": {"type": "string"},
                     "last_name": {"type": "string"},
@@ -46,15 +50,22 @@ RESPONSE_SCHEMA = {
                     "entry_time": {"type": "string"},
                     "exit_date": {"type": "string"},
                     "exit_time": {"type": "string"},
+                    "confidence_percent": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Overall confidence that this image's extracted record is correct, from 0 to 100",
+                    },
                     "notes": {
                         "type": "string",
                         "description": "Any ambiguity or issue encountered while reading this image, written in Persian",
                     },
                 },
                 "required": [
-                    "image_index", "first_name", "last_name", "national_id",
+                    "image_id", "first_name", "last_name", "national_id",
                     "birth_date", "gender", "group_name", "mobile_number",
-                    "entry_date", "entry_time", "exit_date", "exit_time", "notes",
+                    "entry_date", "entry_time", "exit_date", "exit_time",
+                    "confidence_percent", "notes",
                 ],
                 "additionalProperties": False,
             },
@@ -64,7 +75,7 @@ RESPONSE_SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEM_PROMPT = """
+DEFAULT_SYSTEM_PROMPT = """
 You are a specialized OCR system that reads photos taken during an Iranian
 pilgrimage (Hajj/Ziyarat-style) travel operation. Each photo may contain
 handwritten or typed text, and may show one or more pieces of paper/cards
@@ -107,8 +118,9 @@ prefix (e.g. "نام:", "کد ملی:") that tells you exactly what the value
 means. However, most of the travel-information fields are usually written
 WITHOUT any fixed order and WITHOUT a label prefix — they are just placed
 somewhere on the card. You must figure out what each piece of text means
-from its content/shape (e.g. a 10-digit number starting with 09 or 9 is a
-mobile number; a short day or day+month next to a time-of-day word is part
+from its content/shape (e.g. an 11-digit number starting with 09, or a
+10-digit number starting with 9, is a mobile number; a short day or
+day+month next to a time-of-day word is part
 of the entry/exit date; a proper name or organization name that doesn't
 match a person's own name is likely the group/caravan name), not from its
 position or order on the card.
@@ -125,21 +137,21 @@ FIELD-BY-FIELD DETAILS:
        clearly gendered.
   Only use "خطا" if truly none of these clues let you determine it.
 
-- group_name: The name of the travel group/caravan. It may be a proper
-  noun, a religious/regional phrase, a person's name, or an organization's
-  name — there is no fixed pattern. For reference only (NOT an exhaustive
-  list — the real value on the card you are reading may be completely
-  different from all of these), here are examples of real caravan names
-  used in a previous year, to help you recognize the general style:
-  الی الحسین - هیئت انصار الولایت یزد؛ دانشگاه فرهنگیان؛ حضرت علی
-  اصغر(ع) اهواز؛ حضرت رقیه(س) خراسان جنوبی؛ رهروان کربلا - دانشگاه
-  شیراز؛ حضرت رقیه(س) اهواز؛ بسیج دانشجویی سیستان و بلوچستان؛ احداث
-  الحسین(ع)؛ کهف الحصین؛ ریحانه الحسین اهواز؛ بیرق هور؛ باب القبله؛
-  احسانیان؛ کشکولی؛ سفیران روح الله؛ دانشگاه علم و صنعت؛ هیئت امام
-  حسن(ع)؛ شهریاری؛ رحیمی؛ رکن الهدی؛ وهابی؛ شعاعی؛ انصار المهدی(عج)؛
-  رضوی؛ شفقی؛ سازمان امور مالیاتی؛ شهید علم الهدی - دانشگاه علوم
-  پزشکی؛ ایلام؛ شهید حاج رضا فرزانه؛ حمزه سیدالشهدا؛ دائم الزیاره؛
-  سبزه‌ای.
+- group_name: The name of the travel group/caravan. A definitive list for
+  the current year is appended to this prompt at runtime. You MUST return
+  exactly one value copied verbatim from that list. Use visual and textual
+  clues in the image to select the most likely caravan. Never invent a
+  caravan or return a value outside the supplied list. If no listed
+  caravan can be identified reliably, return "خطا".
+
+- mobile_number: This field is expected to be HANDWRITTEN using Persian
+  digits in every input image. Give it exceptional attention: inspect the
+  handwriting twice, distinguish visually similar digits (especially
+  ۰/۵/۶, ۱/۲/۷, and ۳/۸), and cross-check that an Iranian mobile number is
+  plausible. Convert Persian/Arabic digits to ASCII digits in the output.
+  A normal Iranian mobile number has 11 digits and starts with 09. Do not
+  borrow a digit from the national ID or another nearby number. If any
+  digit remains genuinely unreadable, return "خطا" instead of guessing.
 
 - entry_date / exit_date: This specific trip takes place between
   1405/05/06 and 1405/05/15 on the Persian/Jalali calendar (Mordad 1405).
@@ -152,9 +164,17 @@ FIELD-BY-FIELD DETAILS:
   "1405/05/09". If it shows "12 مرداد", output "1405/05/12".
 
 - entry_time / exit_time: Usually written right next to the entry/exit
-  date as one of: صبح (morning), ظهر (noon), شب/مغرب (night) — or abbreviated
-  as ص, ظ, ش/م respectively. Always output the full word (صبح, ظهر, or شب/مغرب),
-  even if the card only shows the single-letter abbreviation.
+  date as one of: صبح (morning), ظهر (noon), شب or مغرب (night) — or
+  abbreviated as ص, ظ, ش, or م respectively. The single Persian letter
+  "م" means "مغرب" and therefore indicates night. Always output exactly
+  one of "صبح", "ظهر", or "مغرب".
+
+- confidence_percent: Return an integer from 0 to 100 representing your
+  overall confidence that the complete record for this image is correct.
+  Lower it substantially for blur, glare, occlusion, ambiguous handwriting,
+  an uncertain caravan match, or any field returned as "خطا". Do not use
+  100 unless every field is exceptionally clear and independently
+  consistent.
 
 GENERAL LANGUAGE AND CALENDAR REQUIREMENT (VERY IMPORTANT):
 - All extracted text values (first name, last name, group name) MUST be
@@ -185,10 +205,88 @@ ERROR HANDLING:
   partially covered text), briefly note it (in Persian) in the "notes"
   field; otherwise leave "notes" as an empty string.
 
-Return results for exactly as many images as you received in this
-message, and "image_index" must match the order the images were sent in
-this message (starting at 0).
+Each image is preceded by an immutable IMAGE_ID. Return exactly one result
+for every received image, copy its IMAGE_ID exactly into "image_id", and
+never associate information from one image with another image's ID.
 """
+
+# نام قدیمی برای سازگاری با افزونه‌های پرووایدر احتمالی بیرون از مخزن.
+SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
+
+
+def clean_caravan_names(values) -> list:
+    """فهرست کاروان‌ها را پاک‌سازی و بدون تکرار برمی‌گرداند."""
+    output = []
+    seen = set()
+    for value in values or []:
+        name = str(value).strip()
+        normalized = normalize_text_for_match(name)
+        if name and normalized and normalized not in seen:
+            seen.add(normalized)
+            output.append(name)
+    return output
+
+
+def build_system_prompt(main_prompt: str = "", caravan_names=None) -> str:
+    """
+    پرامپت قابل‌ویرایش مدیر را با قواعد سیستمی پویا ترکیب می‌کند.
+    فهرست کاروان‌ها در هر اجرا از تنظیمات خوانده می‌شود تا خروجی گروه به
+    همان گزینه‌های مصوب محدود باشد.
+    """
+    base_prompt = (main_prompt or "").strip() or DEFAULT_SYSTEM_PROMPT.strip()
+    caravans = clean_caravan_names(caravan_names)
+    caravan_json = json.dumps(caravans, ensure_ascii=False)
+    dynamic_rules = f"""
+
+RUNTIME ENFORCEMENT — THESE RULES OVERRIDE ANY CONFLICTING TEXT ABOVE:
+1. The only valid current-year caravan names are this exact JSON list:
+   {caravan_json}
+   The value of group_name MUST be copied exactly from this list. If the
+   image does not support a reliable choice, use the exact value "خطا".
+2. Every image is introduced by an IMAGE_ID. Copy that ID exactly and bind
+   only the immediately following image's information to it. Never infer
+   filenames and never reorder people.
+3. Treat handwritten Persian mobile digits as a critical field. Read them
+   twice and return an 11-digit 09xxxxxxxxx number only when supported.
+4. For night, both "مغرب" and its abbreviation "م" mean "مغرب".
+5. confidence_percent must be an integer from 0 through 100.
+"""
+    return base_prompt + dynamic_rules
+
+
+def image_binding_text(image) -> str:
+    return (
+        f"IMAGE_ID: {image.image_id}\n"
+        "The image immediately following this label belongs only to this IMAGE_ID. "
+        "Copy the ID exactly in the corresponding result."
+    )
+
+
+def image_log_descriptor(image) -> dict:
+    return {
+        "image_id": image.image_id,
+        "filename": image.original_filename,
+        "jpeg_bytes": image.upload_size,
+        "dimensions": f"{image.width}x{image.height}",
+        "binary_data": "[base64 JPEG omitted from UI log]",
+    }
+
+
+_VALIDATION_IMAGE_B64 = None
+
+
+def validation_image_b64() -> str:
+    """یک JPEG کوچک و بی‌خطر برای آزمون دسترسی تصویری مدل می‌سازد."""
+    global _VALIDATION_IMAGE_B64
+    if _VALIDATION_IMAGE_B64 is None:
+        image = Image.new("RGB", (96, 48), "white")
+        draw = ImageDraw.Draw(image)
+        draw.text((8, 16), "OCR OK", fill="black")
+        output = io.BytesIO()
+        image.save(output, format="JPEG", quality=80)
+        _VALIDATION_IMAGE_B64 = base64.b64encode(output.getvalue()).decode("ascii")
+    return _VALIDATION_IMAGE_B64
+
 
 _MIME_MAP = {
     "jpg": "image/jpeg",
@@ -248,10 +346,8 @@ class RateLimitExceeded(Exception):
     """
     وقتی سرویس هوش مصنوعی محدودیت نرخ درخواست (Rate Limit / Quota) اعلام
     کند raise می‌شود. برخلاف خطاهای موقت دیگر، این خطا دیگر تلاش مجدد
-    نمی‌شود و کل پردازش (نه فقط این دسته) باید متوقف شود، چون معمولا این
-    محدودیت روی کل کلید API است و ادامه تلاش فقط وضعیت را بدتر می‌کند.
+    نمی‌شود تا هماهنگ‌کننده بتواند همان دسته را با مدل اولویت بعدی ادامه دهد.
     """
-    pass
 
 
 class ModelResponseError(Exception):
@@ -271,6 +367,33 @@ def is_rate_limit_error(exc: Exception) -> bool:
     if _RATE_LIMIT_CODE_PATTERN.search(text):
         return True
     return any(kw in text for kw in _RATE_LIMIT_TEXT_KEYWORDS)
+
+
+def validation_error_message(provider_label: str, model: str, exc: Exception) -> str:
+    text = str(exc)
+    lowered = text.lower()
+    prefix = f"«{provider_label} / {model}»"
+    if is_rate_limit_error(exc) or "insufficient_quota" in lowered:
+        return (
+            f"{prefix}: سهمیه/شارژ کلید API کافی نیست یا سرویس محدودیت نرخ اعمال کرده است. "
+            f"جزئیات سرویس: {text}"
+        )
+    if any(code in lowered for code in ("401", "unauthorized", "invalid api key", "authentication")):
+        return f"{prefix}: کلید API نامعتبر است یا احراز هویت نشد. جزئیات سرویس: {text}"
+    if any(code in lowered for code in ("403", "permission", "forbidden")):
+        return f"{prefix}: کلید API به این مدل دسترسی ندارد. جزئیات سرویس: {text}"
+    if any(code in lowered for code in ("404", "model_not_found", "not found")):
+        return f"{prefix}: مدل انتخابی پیدا نشد یا برای این حساب فعال نیست. جزئیات سرویس: {text}"
+    if "billing" in lowered or "payment" in lowered or "402" in lowered:
+        return f"{prefix}: وضعیت پرداخت/شارژ حساب اجازهٔ درخواست نمی‌دهد. جزئیات سرویس: {text}"
+    return f"{prefix}: آزمون کلید و مدل ناموفق بود. جزئیات سرویس: {text}"
+
+
+def redact_secret(value, secret: str) -> str:
+    text = str(value)
+    if secret:
+        text = text.replace(secret, "[API_KEY_REDACTED]")
+    return text
 
 
 def call_with_hard_timeout(fn, timeout_seconds: float, cancel_event=None, poll_interval: float = 1.0):
@@ -330,8 +453,9 @@ def retry_call(callable_fn, max_retries: int, timeout_seconds: float = 120, canc
     اگر همه تلاش‌ها شکست بخورد (بدون لغو و بدون محدودیت نرخ)، آخرین خطا را
     raise می‌کند.
     """
+    max_attempts = max(1, int(max_retries))
     last_error = None
-    for attempt in range(1, max_retries + 1):
+    for attempt in range(1, max_attempts + 1):
         if cancel_event is not None and cancel_event.is_set():
             raise OperationCancelled("پردازش قبل از این تلاش متوقف شد.")
         try:
@@ -343,9 +467,11 @@ def retry_call(callable_fn, max_retries: int, timeout_seconds: float = 120, canc
                 logger.error(f"محدودیت نرخ درخواست (Rate Limit) شناسایی شد؛ تلاش مجدد متوقف شد: {e}")
                 raise RateLimitExceeded(str(e)) from e
             last_error = e
+            if attempt >= max_attempts:
+                break
             wait_time = min(2 ** attempt, 30)
             logger.warning(
-                f"تلاش {attempt} از {max_retries} برای این دسته ناموفق بود ({e}). "
+                f"تلاش {attempt} از {max_attempts} برای این دسته ناموفق بود ({e}). "
                 f"تلاش مجدد پس از {wait_time} ثانیه..."
             )
             if cancel_event is not None:
@@ -353,6 +479,8 @@ def retry_call(callable_fn, max_retries: int, timeout_seconds: float = 120, canc
                     raise OperationCancelled("پردازش در حین انتظار برای تلاش مجدد متوقف شد.")
             else:
                 time.sleep(wait_time)
+    if last_error is None:
+        raise RuntimeError("هیچ تلاشی برای تماس با مدل انجام نشد.")
     raise last_error
 
 
@@ -364,6 +492,16 @@ def _normalize_digits_keep_plus(value: str) -> str:
 def _normalize_digits_only(value: str) -> str:
     value = date_utils.normalize_digits(value)
     return re.sub(r"[^\d]", "", value)
+
+
+def normalize_text_for_match(value: str) -> str:
+    """نرمال‌سازی محافظه‌کارانه برای تطبیق نام کاروان بدون تغییر مقدار خروجی."""
+    value = str(value or "").strip()
+    value = value.replace("ي", "ی").replace("ك", "ک")
+    value = value.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
+    value = re.sub(r"[\sـ]+", " ", value)
+    value = re.sub(r"\s*([()（）\-–—/])\s*", r"\1", value)
+    return value.casefold()
 
 
 _GENDER_MALE_HINTS = ("مرد", "آقا", "پسر", "برادر")
@@ -384,7 +522,8 @@ def _normalize_gender(value: str) -> str:
 _TIME_OF_DAY_MAP = {
     "ص": "صبح", "صبح": "صبح",
     "ظ": "ظهر", "ظهر": "ظهر",
-    "ش": "مغرب", "شب": "مغرب", "م": "مغرب", "مغرب": "مغرب", 
+    "ش": "مغرب", "شب": "مغرب", "شب/مغرب": "مغرب",
+    "م": "مغرب", "م.": "مغرب", "مغرب": "مغرب",
 }
 
 
@@ -393,14 +532,37 @@ def _normalize_time_of_day(value: str) -> str:
     return _TIME_OF_DAY_MAP.get(v, v)
 
 
-def postprocess_record(raw: dict) -> dict:
+def _normalize_confidence(value) -> int:
+    if value is None:
+        return 0
+    normalized = date_utils.normalize_digits(str(value))
+    match = re.search(r"-?\d+(?:\.\d+)?", normalized)
+    if not match:
+        return 0
+    try:
+        return max(0, min(100, round(float(match.group(0)))))
+    except ValueError:
+        return 0
+
+
+def _canonical_caravan(value: str, caravan_names) -> str:
+    if value == ERROR_VALUE:
+        return value
+    lookup = {
+        normalize_text_for_match(name): name
+        for name in clean_caravan_names(caravan_names)
+    }
+    return lookup.get(normalize_text_for_match(value), ERROR_VALUE)
+
+
+def postprocess_record(raw: dict, caravan_names=None) -> dict:
     """
     خروجی خام مدل (هر پرووایدری) را به یک ساختار یکسان و تمیز تبدیل می‌کند:
     - مقدارهای خالی/انگلیسی "Error" -> "خطا"
     - کد ملی و موبایل: فقط ارقام
     - تاریخ‌ها: در صورت امکان، به فرمت شمسی یکنواخت (YYYY/MM/DD) نرمال می‌شوند
     - جنسیت: نرمال‌سازی به دقیقا "مرد" یا "زن"
-    - ساعت ورود/خروج: نرمال‌سازی حروف اختصاری ص/ظ/ش به صبح/ظهر/شب
+    - ساعت ورود/خروج: نرمال‌سازی ص/ظ/ش/م به صبح/ظهر/مغرب
     """
     out = {}
     for field in REQUIRED_FIELDS:
@@ -421,7 +583,15 @@ def postprocess_record(raw: dict) -> dict:
 
     if out["mobile_number"] != ERROR_VALUE:
         cleaned = _normalize_digits_keep_plus(out["mobile_number"])
-        out["mobile_number"] = cleaned if cleaned else ERROR_VALUE
+        if cleaned.startswith("+98") and len(cleaned) == 13:
+            cleaned = "0" + cleaned[3:]
+        elif cleaned.startswith("98") and len(cleaned) == 12:
+            cleaned = "0" + cleaned[2:]
+        elif cleaned.startswith("9") and len(cleaned) == 10:
+            cleaned = "0" + cleaned
+        out["mobile_number"] = (
+            cleaned if len(cleaned) == 11 and cleaned.startswith("09") else ERROR_VALUE
+        )
 
     if out["gender"] != ERROR_VALUE:
         out["gender"] = _normalize_gender(out["gender"])
@@ -438,19 +608,72 @@ def postprocess_record(raw: dict) -> dict:
             # اگر تجزیه نشد، مقدار اصلی مدل (احتمالا هنوز شمسی معتبر با فرمت غیرمعمول) نگه داشته می‌شود
 
     notes = raw.get("notes", "")
-    out["notes"] = notes if isinstance(notes, str) else ""
+    notes = notes if isinstance(notes, str) else ""
+    if caravan_names:
+        original_group = out["group_name"]
+        out["group_name"] = _canonical_caravan(original_group, caravan_names)
+        if out["group_name"] == ERROR_VALUE and original_group != ERROR_VALUE:
+            warning = "نام کاروان بازگشتی مدل در فهرست مصوب امسال نبود."
+            notes = f"{notes} {warning}".strip()
+
+    out["confidence_percent"] = _normalize_confidence(raw.get("confidence_percent"))
+    out["notes"] = notes
     out["ocr_status"] = raw.get("ocr_status", "موفق")
     out["raw_response"] = raw.get("raw_response", "")
     return out
 
 
-def build_error_records(image_paths, notes: str, ocr_status: str = "خطا در ارتباط با مدل", raw_response: str = ""):
+def map_results_to_images(data: dict, images: list, caravan_names=None,
+                          raw_response: str = "") -> dict:
+    """
+    نتایج را فقط بر پایهٔ IMAGE_ID به تصاویر جفت می‌کند.
+    کمبود، شناسهٔ ناشناخته یا شناسهٔ تکراری کل پاسخ را نامعتبر می‌کند تا
+    هیچ اطلاعاتی به نام فایل فرد دیگری ذخیره نشود.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise ModelResponseError("پاسخ مدل آرایهٔ results معتبر ندارد.", raw_response)
+
+    expected_ids = {image.image_id for image in images}
+    seen = set()
+    mapped = {}
+    for item in data["results"]:
+        if not isinstance(item, dict):
+            raise ModelResponseError("یکی از نتایج مدل شیء JSON معتبر نیست.", raw_response)
+        image_id = str(item.get("image_id", "")).strip()
+        if image_id not in expected_ids:
+            raise ModelResponseError(
+                f"مدل IMAGE_ID ناشناخته یا خالی برگرداند: {image_id or '(خالی)'}",
+                raw_response,
+            )
+        if image_id in seen:
+            raise ModelResponseError(
+                f"مدل برای IMAGE_ID «{image_id}» بیش از یک نتیجه برگرداند.",
+                raw_response,
+            )
+        seen.add(image_id)
+        mapped[image_id] = postprocess_record(item, caravan_names=caravan_names)
+
+    missing = expected_ids - seen
+    if missing or len(data["results"]) != len(images):
+        raise ModelResponseError(
+            "تعداد/شناسهٔ نتایج مدل با تصاویر ارسالی یکسان نیست؛ "
+            f"شناسه‌های بدون نتیجه: {', '.join(sorted(missing)) or '-'}",
+            raw_response,
+        )
+    return mapped
+
+
+def build_error_records(images, notes: str, ocr_status: str = "خطا در ارتباط با مدل",
+                        raw_response: str = ""):
     output = {}
     full_response = raw_response or notes
-    for path in image_paths:
+    for image in images:
+        image_id = getattr(image, "image_id", None) or str(image)
         record = {field: ERROR_VALUE for field in REQUIRED_FIELDS}
+        record["confidence_percent"] = 0
+        record["model_used"] = ""
         record["notes"] = notes
         record["ocr_status"] = ocr_status
         record["raw_response"] = full_response if ocr_status == "خطا در ارتباط با مدل" else ""
-        output[path] = record
+        output[image_id] = record
     return output

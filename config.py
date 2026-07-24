@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import sys
+from copy import deepcopy
 
 
 def get_base_dir():
@@ -25,13 +26,22 @@ CONFIG_PATH = os.path.join(BASE_DIR, "settings.json")
 
 DEFAULT_SETTINGS = {
     "llm_provider": "gemini",
+    "provider_priority": ["gemini"],
     "providers": {
         "gemini": {"api_key": "", "model": "gemini-2.5-pro"},
         "openai": {"api_key": "", "model": "gpt-4o"},
         "anthropic": {"api_key": "", "model": "claude-sonnet-5"},
     },
     "batch_size": 8,
+    "parallel_workers": 3,
+    "request_timeout_seconds": 120,
+    "max_image_size_mb": 1.5,
+    "max_attempts_per_model": 4,
+    # برای سازگاری با فایل‌های تنظیمات نسخه‌های قدیمی نگه داشته می‌شود.
     "max_retries": 4,
+    "caravan_names": [],
+    # رشتهٔ خالی یعنی استفاده از پرامپت استاندارد داخل llm_providers/common.py
+    "main_prompt": "",
     "excel_path": os.path.join(BASE_DIR, "database.xlsx"),
     "last_folder": "",
     "flask_secret_key": "",
@@ -53,10 +63,18 @@ def load_settings():
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return _deep_merge(DEFAULT_SETTINGS, data)
-        except Exception:
-            return DEFAULT_SETTINGS.copy()
-    return DEFAULT_SETTINGS.copy()
+            merged = _deep_merge(DEFAULT_SETTINGS, data)
+            # مهاجرت بی‌وقفه از تنظیمات تک‌پرووایدری نسخه‌های قدیمی.
+            if "provider_priority" not in data:
+                merged["provider_priority"] = [
+                    data.get("llm_provider", DEFAULT_SETTINGS["llm_provider"])
+                ]
+            if "max_attempts_per_model" not in data and "max_retries" in data:
+                merged["max_attempts_per_model"] = data["max_retries"]
+            return merged
+        except (OSError, ValueError, TypeError):
+            return deepcopy(DEFAULT_SETTINGS)
+    return deepcopy(DEFAULT_SETTINGS)
 
 
 def save_settings(new_settings: dict):

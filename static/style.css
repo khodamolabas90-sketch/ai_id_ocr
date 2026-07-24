@@ -52,7 +52,7 @@ label {
   font-size: 14px;
   color: #444;
 }
-input[type=text], input[type=password], input[type=number], select {
+input[type=text], input[type=password], input[type=number], select, textarea {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid #ccc;
@@ -60,6 +60,21 @@ input[type=text], input[type=password], input[type=number], select {
   font-size: 14px;
   font-family: inherit;
   box-sizing: border-box;
+}
+textarea {
+  resize: vertical;
+  direction: rtl;
+  line-height: 1.7;
+}
+.hint {
+  color: #6b7280;
+  font-size: 12px;
+  margin: 5px 0 10px;
+}
+.priority-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 .row-with-btn {
   display: flex;
@@ -109,6 +124,24 @@ button:disabled {
   border-radius: 8px;
   padding: 10px 14px;
   margin-top: 10px;
+}
+.validation-msg {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+  white-space: pre-line;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.validation-msg:empty {
+  display: none;
+}
+.validation-ok {
+  color: #166534;
+}
+.validation-error {
+  color: #b91c1c;
 }
 
 /* نوار پیشرفت + اسپینر */
@@ -209,6 +242,16 @@ button:disabled {
   display: flex;
   gap: 8px;
   margin: 12px 0;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.bulk-actions input,
+.bulk-actions select {
+  flex: 1;
+  min-width: 150px;
+}
+.bulk-actions button {
+  margin-top: 0;
 }
 .dup-list {
   max-height: 340px;
@@ -392,6 +435,89 @@ button:disabled {
   background: #ff8080 !important;
   color: #7a0000;
   font-weight: 600;
+}
+.filename-cell {
+  white-space: nowrap;
+}
+.filename-cell .image-open-button {
+  margin-right: 7px;
+}
+.tiny-button {
+  margin: 0 3px;
+  padding: 4px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.row-actions {
+  white-space: nowrap;
+  position: sticky;
+  left: 0;
+  background: #fff;
+}
+.actions-column {
+  position: sticky !important;
+  left: 0;
+  z-index: 3 !important;
+}
+.cell-edit-input {
+  min-width: 120px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 1px solid #2563eb;
+  border-radius: 4px;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+/* لاگ مستقل تبادل request/response مدل */
+.exchange-log {
+  height: 78vh;
+  overflow-y: auto;
+  background: #0f172a;
+  padding: 12px;
+  border-radius: 10px;
+  direction: ltr;
+}
+.exchange-event {
+  border-right: 5px solid #2563eb;
+  background: #172554;
+  color: #dbeafe;
+  border-radius: 7px;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+.exchange-event.response {
+  border-right-color: #16a34a;
+  background: #052e16;
+  color: #dcfce7;
+}
+.exchange-event.response.exchange-error {
+  border-right-color: #dc2626;
+  background: #450a0a;
+  color: #fee2e2;
+}
+.exchange-event-header {
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  border-bottom: 1px solid rgba(255,255,255,0.15);
+}
+.exchange-event pre {
+  margin: 0;
+  padding: 10px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 420px;
+  overflow: auto;
+}
+
+@media (max-width: 760px) {
+  .priority-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* صفحات ورود/راه‌اندازی/خطا */

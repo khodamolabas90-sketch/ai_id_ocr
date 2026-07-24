@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>لاگ تبادل با مدل‌ها</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="container wide">
+  <div class="log-header">
+    <div>
+      <h1>لاگ درخواست‌ها و پاسخ‌های مدل</h1>
+      <p class="hint">آبی = Request، سبز = Response موفق، قرمز = Response خطادار. دادهٔ base64 عکس‌ها با مشخصات فایل جایگزین شده است.</p>
+    </div>
+    <div>
+      <button type="button" class="secondary" id="pauseBtn">توقف بروزرسانی</button>
+      <button type="button" class="danger" id="clearBtn">پاک کردن</button>
+    </div>
+  </div>
+  <div id="exchangeLog" class="exchange-log"></div>
+</div>
+
+<script>
+const csrfToken = "{{ csrf_token }}";
+let lastId = 0;
+let paused = false;
+
+function appendEvent(event) {
+  const wrap = document.getElementById('exchangeLog');
+  const card = document.createElement('article');
+  card.className = `exchange-event ${event.direction} ${event.status === 'error' ? 'exchange-error' : ''}`;
+
+  const header = document.createElement('div');
+  header.className = 'exchange-event-header';
+  const direction = event.direction === 'request' ? 'REQUEST' : 'RESPONSE';
+  const kind = event.request_kind === 'preflight' ? 'پیش‌پرواز' : 'OCR';
+  header.textContent = `${direction} • ${kind} • ${event.provider} / ${event.model} • ${event.timestamp}`;
+
+  const body = document.createElement('pre');
+  body.textContent = event.content;
+  card.appendChild(header);
+  card.appendChild(body);
+  wrap.appendChild(card);
+  lastId = Math.max(lastId, event.id);
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+async function poll() {
+  if (paused) return;
+  try {
+    const response = await fetch('/api/model-log?after=' + lastId);
+    const data = await response.json();
+    if (data.ok) data.events.forEach(appendEvent);
+  } catch (error) {
+    // تلاش بعدی polling دوباره انجام می‌شود.
+  }
+}
+
+document.getElementById('pauseBtn').onclick = () => {
+  paused = !paused;
+  document.getElementById('pauseBtn').textContent = paused ? 'ادامه بروزرسانی' : 'توقف بروزرسانی';
+  if (!paused) poll();
+};
+
+document.getElementById('clearBtn').onclick = async () => {
+  if (!confirm('تمام لاگ درخواست‌ها و پاسخ‌های مدل پاک شود؟')) return;
+  await fetch('/api/model-log/clear', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+    body: '{}'
+  });
+  document.getElementById('exchangeLog').innerHTML = '';
+  lastId = 0;
+};
+
+setInterval(poll, 1500);
+poll();
+</script>
+</body>
+</html>

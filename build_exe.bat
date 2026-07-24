@@ -14,6 +14,7 @@ pyinstaller --noconfirm --onefile --console ^
   --collect-all google.genai ^
   --collect-all openai ^
   --collect-all anthropic ^
+  --collect-all pillow_heif ^
   --collect-all jdatetime ^
   app.py
 

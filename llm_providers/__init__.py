@@ -1,12 +1,5 @@
-"""
-رجیستری پرووایدرهای هوش مصنوعی. برای افزودن یک پرووایدر جدید در آینده،
-کافیست یک ماژول مشابه gemini_provider.py بسازید (با تابع ocr_batch با همان
-امضا) و آن را در PROVIDERS زیر ثبت کنید؛ بقیه‌ی برنامه بدون تغییر کار
-می‌کند (طراحی افزونه‌پذیر).
-"""
-from . import gemini_provider
-from . import openai_provider
-from . import anthropic_provider
+"""رجیستری پرووایدرها، اعتبارسنجی پیش‌پرواز و زنجیرهٔ fallback مدل‌ها."""
+from . import anthropic_provider, common, gemini_provider, openai_provider
 
 PROVIDERS = {
     gemini_provider.PROVIDER_ID: {
@@ -32,33 +25,200 @@ PROVIDERS = {
 DEFAULT_PROVIDER = "gemini"
 
 
+class ConfigurationError(Exception):
+    pass
+
+
+class AllProvidersFailed(Exception):
+    def __init__(self, failures):
+        self.failures = failures
+        self.raw_response = "\n\n".join(
+            f"[{failure['provider']} / {failure['model']}]\n"
+            f"{failure.get('raw_response') or failure['error']}"
+            for failure in failures
+        )
+        summary = "؛ ".join(
+            f"{failure['provider']}/{failure['model']}: {failure['error']}"
+            for failure in failures
+        )
+        super().__init__(f"همهٔ مدل‌های اولویت‌بندی‌شده ناموفق بودند: {summary}")
+
+
 def list_providers_for_ui():
     return [
         {
-            "id": pid,
+            "id": provider_id,
             "label": info["label"],
             "default_model": info["default_model"],
             "known_models": info["known_models"],
         }
-        for pid, info in PROVIDERS.items()
+        for provider_id, info in PROVIDERS.items()
     ]
 
 
-def run_ocr_batch(provider_id: str, api_key: str, model: str, image_paths: list,
-                   max_retries: int = 4, timeout_seconds: float = 120, cancel_event=None) -> dict:
+def get_priority_chain(settings: dict) -> list:
+    raw_priorities = settings.get("provider_priority")
+    if not raw_priorities:
+        raw_priorities = [settings.get("llm_provider", DEFAULT_PROVIDER)]
+    if not isinstance(raw_priorities, list):
+        raise ConfigurationError("اولویت مدل‌ها باید یک فهرست باشد.")
+    non_empty_priorities = [
+        str(provider_id or "").strip()
+        for provider_id in raw_priorities
+        if str(provider_id or "").strip()
+    ]
+    if len(non_empty_priorities) > 3:
+        raise ConfigurationError("حداکثر سه مدل می‌تواند در اولویت‌ها قرار گیرد.")
+
+    chain = []
+    seen = set()
+    for provider_id in non_empty_priorities:
+        if provider_id in seen:
+            raise ConfigurationError("یک مدل/پرووایدر نمی‌تواند دو بار در اولویت‌ها باشد.")
+        if provider_id not in PROVIDERS:
+            raise ConfigurationError(f"پرووایدر «{provider_id}» شناخته‌شده نیست.")
+        seen.add(provider_id)
+        provider_info = PROVIDERS[provider_id]
+        provider_settings = settings.get("providers", {}).get(provider_id, {})
+        chain.append({
+            "provider_id": provider_id,
+            "label": provider_info["label"],
+            "module": provider_info["module"],
+            "api_key": str(provider_settings.get("api_key", "")).strip(),
+            "model": str(provider_settings.get("model", "")).strip(),
+        })
+
+    if not chain:
+        raise ConfigurationError("حداقل یک مدل باید در فهرست اولویت‌ها انتخاب شود.")
+    return chain
+
+
+def validate_configuration(settings: dict, timeout_seconds: float = 30) -> dict:
+    """
+    پیش از شروع پردازش، وجود کلید و مدل و امکان یک درخواست تصویری واقعی را
+    برای تمام اولویت‌ها بررسی می‌کند. موفقیت این درخواست کوچک، اعتبار کلید،
+    دسترسی به مدل و در دسترس بودن سهمیه/شارژ را در همان لحظه تأیید می‌کند.
+    """
+    try:
+        chain = get_priority_chain(settings)
+    except ConfigurationError as exc:
+        return {"ok": False, "providers": [], "error": str(exc)}
+
+    caravan_names = common.clean_caravan_names(settings.get("caravan_names"))
+    if not caravan_names:
+        return {
+            "ok": False,
+            "providers": [],
+            "error": "فهرست کاروان‌های امسال خالی است؛ پیش از پردازش حداقل یک کاروان وارد کنید.",
+        }
+
+    results = []
+    errors = []
+    for position, entry in enumerate(chain, start=1):
+        base_result = {
+            "priority": position,
+            "provider": entry["provider_id"],
+            "label": entry["label"],
+            "model": entry["model"],
+        }
+        if not entry["api_key"]:
+            message = f"برای «{entry['label']}» کلید API وارد نشده است."
+            results.append({**base_result, "ok": False, "message": message})
+            errors.append(message)
+            continue
+        if not entry["model"]:
+            message = f"برای «{entry['label']}» مدل انتخاب نشده است."
+            results.append({**base_result, "ok": False, "message": message})
+            errors.append(message)
+            continue
+        try:
+            entry["module"].validate_credentials(
+                entry["api_key"], entry["model"], timeout_seconds=timeout_seconds
+            )
+            message = "کلید معتبر، مدل در دسترس و سهمیهٔ درخواست فعال است."
+            results.append({**base_result, "ok": True, "message": message})
+        except Exception as exc:
+            message = common.validation_error_message(
+                entry["label"], entry["model"], exc
+            )
+            results.append({**base_result, "ok": False, "message": message})
+            errors.append(message)
+
+    return {
+        "ok": not errors,
+        "providers": results,
+        "error": "\n".join(errors) if errors else None,
+    }
+
+
+def run_ocr_batch_with_fallback(settings: dict, images: list, *,
+                                cancel_event=None) -> dict:
+    chain = get_priority_chain(settings)
+    max_attempts = max(1, int(settings.get(
+        "max_attempts_per_model", settings.get("max_retries", 4)
+    )))
+    timeout_seconds = float(settings.get("request_timeout_seconds", 120))
+    caravan_names = common.clean_caravan_names(settings.get("caravan_names"))
+    system_prompt = common.build_system_prompt(
+        settings.get("main_prompt", ""), caravan_names
+    )
+
+    failures = []
+    for position, entry in enumerate(chain, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise common.OperationCancelled("پردازش توسط کاربر متوقف شد.")
+        common.logger.info(
+            f"تلاش با اولویت {position}: {entry['label']} / {entry['model']} "
+            f"(حداکثر {max_attempts} تلاش)"
+        )
+        try:
+            records = entry["module"].ocr_batch(
+                api_key=entry["api_key"],
+                model=entry["model"],
+                images=images,
+                max_retries=max_attempts,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                system_prompt=system_prompt,
+                caravan_names=caravan_names,
+            )
+            for record in records.values():
+                record["model_used"] = f"{entry['provider_id']} / {entry['model']}"
+            return records
+        except common.OperationCancelled:
+            raise
+        except Exception as exc:
+            raw_response = getattr(exc, "raw_response", "") or str(exc)
+            failure = {
+                "provider": entry["provider_id"],
+                "model": entry["model"],
+                "error": str(exc),
+                "raw_response": raw_response,
+            }
+            failures.append(failure)
+            common.logger.warning(
+                f"مدل اولویت {position} ({entry['provider_id']} / {entry['model']}) "
+                f"ناموفق بود؛ {'رفتن به اولویت بعدی' if position < len(chain) else 'اولویت دیگری باقی نمانده'}: {exc}"
+            )
+
+    raise AllProvidersFailed(failures)
+
+
+def run_ocr_batch(provider_id: str, api_key: str, model: str, images: list,
+                  max_retries: int = 4, timeout_seconds: float = 120,
+                  cancel_event=None, system_prompt: str = "",
+                  caravan_names=None) -> dict:
+    """رابط سازگاری برای فراخوانی مستقیم یک پرووایدر."""
     provider = PROVIDERS.get(provider_id)
     if provider is None:
-        from . import common
-        return common.build_error_records(
-            image_paths,
-            notes=f"پرووایدر «{provider_id}» شناخته‌شده نیست.",
-            ocr_status="خطای پیکربندی",
-        )
+        raise ConfigurationError(f"پرووایدر «{provider_id}» شناخته‌شده نیست.")
     return provider["module"].ocr_batch(
         api_key=api_key,
         model=model,
-        image_paths=image_paths,
+        images=images,
         max_retries=max_retries,
         timeout_seconds=timeout_seconds,
         cancel_event=cancel_event,
+        system_prompt=system_prompt or common.DEFAULT_SYSTEM_PROMPT,
+        caravan_names=caravan_names,
     )

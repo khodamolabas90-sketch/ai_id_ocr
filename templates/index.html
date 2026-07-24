@@ -13,6 +13,9 @@
     <div>
       <button type="button" class="secondary" onclick="window.open('/view/people','_blank')">مشاهده جدول افراد</button>
       <button type="button" class="secondary" onclick="window.open('/view/summary','_blank')">مشاهده خلاصه گروه‌ها</button>
+      {% if user.role in ['admin', 'config'] %}
+      <button type="button" class="secondary" onclick="window.open('/view/model-log','_blank')">لاگ تبادل مدل</button>
+      {% endif %}
       {% if user.role == 'admin' %}
       <a href="/admin/users"><button type="button" class="secondary">مدیریت کاربران</button></a>
       {% endif %}
@@ -30,15 +33,29 @@
   <section class="card">
     <h2>۱. تنظیمات هوش مصنوعی و پردازش</h2>
 
-    <label>پرووایدر هوش مصنوعی</label>
-    <select id="providerSelect">
-      {% for p in providers %}
-      <option value="{{ p.id }}" {% if p.id == settings.llm_provider %}selected{% endif %}>{{ p.label }}</option>
+    {% set priorities = settings.get('provider_priority', [settings.llm_provider]) %}
+    <h3>اولویت مدل‌ها (حداکثر سه مدل)</h3>
+    <p class="hint">پس از تمام شدن تلاش‌های مدل اول، همان دسته با مدل اولویت بعدی پردازش می‌شود.</p>
+    <div class="priority-grid">
+      {% for priority_index in range(3) %}
+      <div>
+        <label>اولویت {{ priority_index + 1 }}</label>
+        <select class="model-priority" data-priority="{{ priority_index }}">
+          {% if priority_index > 0 %}<option value="">بدون مدل</option>{% endif %}
+          {% for p in providers %}
+          <option value="{{ p.id }}"
+            {% if priority_index < priorities|length and priorities[priority_index] == p.id %}selected{% endif %}>
+            {{ p.label }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
       {% endfor %}
-    </select>
+    </div>
 
     {% for p in providers %}
     <div class="provider-block" id="providerBlock_{{ p.id }}">
+      <h3>{{ p.label }}</h3>
       <label>کلید API — {{ p.label }}</label>
       <input type="password" class="provider-api-key" data-provider="{{ p.id }}"
              value="{{ settings.providers.get(p.id, {}).get('api_key', '') }}">
@@ -65,6 +82,23 @@
     <label>حداکثر زمان انتظار برای پاسخ هر درخواست (ثانیه)</label>
     <input type="number" id="requestTimeout" min="20" max="600" value="{{ settings.get('request_timeout_seconds', 120) }}">
 
+    <label>حداکثر تعداد تلاش برای هر مدل</label>
+    <input type="number" id="maxAttempts" min="1" max="10" value="{{ settings.get('max_attempts_per_model', settings.get('max_retries', 4)) }}">
+
+    <label>حداکثر حجم هر عکس پیش از ارسال (مگابایت)</label>
+    <input type="number" id="maxImageSizeMb" min="0.05" max="20" step="0.05" value="{{ settings.get('max_image_size_mb', 1.5) }}">
+    <p class="hint">تمام فرمت‌ها، از جمله HEIC/HEIF، ابتدا به JPEG تبدیل می‌شوند و با بیشترین کیفیت ممکن زیر این سقف قرار می‌گیرند.</p>
+
+    <label>فهرست کاروان‌های امسال (هر نام در یک خط)</label>
+    <textarea id="caravanNames" rows="8" placeholder="نام کاروان اول&#10;نام کاروان دوم">{{ settings.get('caravan_names', []) | join('\n') }}</textarea>
+    <p class="hint">مدل اجازه دارد نام گروه را فقط از همین فهرست انتخاب کند.</p>
+
+    {% if user.role == 'admin' %}
+    <label>پرامپت اصلی برنامه (فقط ادمین)</label>
+    <textarea id="mainPrompt" rows="20">{{ settings.get('main_prompt') or default_prompt }}</textarea>
+    <p class="hint">قواعد پویا مثل شناسهٔ یکتای عکس، فهرست کاروان‌ها، موبایل دست‌نویس و درصد اطمینان به‌صورت خودکار به انتهای این متن افزوده می‌شوند.</p>
+    {% endif %}
+
     <label>مسیر فایل اکسل خروجی</label>
     <div class="row-with-btn">
       <input type="text" id="excelPath" value="{{ settings.excel_path }}">
@@ -72,7 +106,9 @@
     </div>
 
     <button id="saveSettingsBtn" disabled>ذخیره تنظیمات</button>
+    <button type="button" class="secondary" id="validateModelsBtn">بررسی کلیدها، مدل‌ها و شارژ</button>
     <span id="saveMsg" class="msg"></span>
+    <div id="validationMsg" class="validation-msg"></div>
   </section>
 
   <section class="card">
@@ -100,6 +136,7 @@
       <div id="log" class="log"></div>
     </div>
     <p id="errorMsg" class="error"></p>
+    <div id="preflightMsg" class="validation-msg"></div>
   </section>
 
   <section class="card">
@@ -124,8 +161,26 @@
        و مشخص کنید دوباره پردازش شود یا رد شود.</p>
 
     <div class="bulk-actions">
-      <button type="button" id="dupAllReprocess" class="secondary">پردازش دوباره همه</button>
-      <button type="button" id="dupAllSkip" class="secondary">رد کردن همه</button>
+      <select id="dupFilterField">
+        <option value="all">همهٔ فیلدها</option>
+        <option value="filename">نام فایل</option>
+        <option value="first_name">نام</option>
+        <option value="last_name">نام خانوادگی</option>
+        <option value="national_id">کد ملی</option>
+        <option value="gender">جنسیت</option>
+        <option value="group_name">نام گروه</option>
+        <option value="mobile_number">شماره موبایل</option>
+        <option value="entry_date">تاریخ ورود</option>
+        <option value="exit_date">تاریخ خروج</option>
+        <option value="ocr_status">وضعیت OCR</option>
+      </select>
+      <input type="text" id="dupFilterQuery" placeholder="عبارت فیلتر...">
+      <button type="button" id="dupClearFilter" class="secondary">پاک کردن فیلتر</button>
+    </div>
+    <div class="bulk-actions">
+      <button type="button" id="dupAllReprocess" class="secondary">پردازش دوباره موارد فیلترشده</button>
+      <button type="button" id="dupAllSkip" class="secondary">رد کردن موارد فیلترشده</button>
+      <span id="dupVisibleCount" class="msg"></span>
     </div>
 
     <div id="dupList" class="dup-list"></div>
@@ -157,18 +212,12 @@ document.getElementById('logoutBtn').onclick = async () => {
 const PROVIDERS_INFO = {
   {% for p in providers %}
   "{{ p.id }}": {
+    label: {{ p.label | tojson }},
     known_models: {{ p.known_models | tojson }},
     current_model: {{ settings.providers.get(p.id, {}).get('model', '') | tojson }}
   },
   {% endfor %}
 };
-
-function updateProviderBlockVisibility() {
-  const selected = document.getElementById('providerSelect').value;
-  document.querySelectorAll('.provider-block').forEach(block => {
-    block.style.display = (block.id === 'providerBlock_' + selected) ? 'block' : 'none';
-  });
-}
 
 function initProviderModelSelectors() {
   for (const [pid, info] of Object.entries(PROVIDERS_INFO)) {
@@ -184,17 +233,34 @@ function initProviderModelSelectors() {
     }
     select.addEventListener('change', () => {
       customInput.style.display = (select.value === '__custom__') ? 'block' : 'none';
+      refreshPriorityLabels();
       checkSettingsChanged();
     });
-    customInput.addEventListener('input', checkSettingsChanged);
+    customInput.addEventListener('input', () => {
+      refreshPriorityLabels();
+      checkSettingsChanged();
+    });
   }
+  refreshPriorityLabels();
 }
 
-document.getElementById('providerSelect').addEventListener('change', () => {
-  updateProviderBlockVisibility();
-  checkSettingsChanged();
-});
-updateProviderBlockVisibility();
+function refreshPriorityLabels() {
+  document.querySelectorAll('.model-priority').forEach(prioritySelect => {
+    [...prioritySelect.options].forEach(option => {
+      if (!option.value || !PROVIDERS_INFO[option.value]) return;
+      const info = PROVIDERS_INFO[option.value];
+      let model = info.current_model;
+      const modelSelect = document.querySelector(`.provider-model-select[data-provider="${option.value}"]`);
+      if (modelSelect) {
+        model = modelSelect.value === '__custom__'
+          ? document.querySelector(`.provider-model-custom[data-provider="${option.value}"]`).value.trim()
+          : modelSelect.value;
+      }
+      option.textContent = `${info.label} — ${model || 'بدون مدل'}`;
+    });
+  });
+}
+
 initProviderModelSelectors();
 
 function getModelValue(pid) {
@@ -213,14 +279,27 @@ function serializeSettingsForm() {
       model: getModelValue(pid),
     };
   }
-  return {
-    llm_provider: document.getElementById('providerSelect').value,
+  const providerPriority = [...document.querySelectorAll('.model-priority')]
+    .map(el => el.value)
+    .filter(Boolean);
+  const settings = {
+    provider_priority: providerPriority,
     providers,
     batch_size: document.getElementById('batchSize').value,
     parallel_workers: document.getElementById('parallelWorkers').value,
     request_timeout_seconds: document.getElementById('requestTimeout').value,
+    max_attempts_per_model: document.getElementById('maxAttempts').value,
+    max_image_size_mb: document.getElementById('maxImageSizeMb').value,
+    caravan_names: document.getElementById('caravanNames').value
+      .split(/\r?\n/)
+      .map(v => v.trim())
+      .filter(Boolean),
     excel_path: document.getElementById('excelPath').value,
   };
+  {% if user.role == 'admin' %}
+  settings.main_prompt = document.getElementById('mainPrompt').value;
+  {% endif %}
+  return settings;
 }
 
 let initialSettingsSnapshot = JSON.stringify(serializeSettingsForm());
@@ -230,7 +309,7 @@ function checkSettingsChanged() {
   document.getElementById('saveSettingsBtn').disabled = !changed;
 }
 
-document.querySelectorAll('#providerSelect, .provider-api-key, #batchSize, #parallelWorkers, #requestTimeout, #excelPath')
+document.querySelectorAll('.model-priority, .provider-api-key, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #caravanNames, #excelPath{% if user.role == "admin" %}, #mainPrompt{% endif %}')
   .forEach(el => el.addEventListener('input', checkSettingsChanged));
 
 document.getElementById('saveSettingsBtn').onclick = async () => {
@@ -245,6 +324,35 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
     msg.textContent = '✘ ' + (data.error || 'خطا در ذخیره');
   }
   setTimeout(() => msg.textContent = '', 3000);
+};
+
+function renderValidation(data, element) {
+  element.innerHTML = '';
+  if (data.providers) {
+    data.providers.forEach(item => {
+      const line = document.createElement('div');
+      line.className = item.ok ? 'validation-ok' : 'validation-error';
+      line.textContent = `${item.ok ? '✔' : '✘'} اولویت ${item.priority}: ${item.label} / ${item.model || '-'} — ${item.message}`;
+      element.appendChild(line);
+    });
+  }
+  if (!data.ok && data.error && (!data.providers || data.providers.length === 0)) {
+    const line = document.createElement('div');
+    line.className = 'validation-error';
+    line.textContent = '✘ ' + data.error;
+    element.appendChild(line);
+  }
+}
+
+document.getElementById('validateModelsBtn').onclick = async () => {
+  const box = document.getElementById('validationMsg');
+  if (!document.getElementById('saveSettingsBtn').disabled) {
+    box.innerHTML = '<div class="validation-error">ابتدا تغییرات تنظیمات را ذخیره کنید.</div>';
+    return;
+  }
+  box.textContent = 'در حال بررسی واقعی کلیدها، دسترسی مدل‌ها و سهمیه/شارژ...';
+  const data = await apiFetch('/api/validate_models', {method: 'POST', body: '{}'});
+  renderValidation(data, box);
 };
 
 document.getElementById('browseFolderBtn').onclick = async () => {
@@ -276,10 +384,15 @@ loadNetworkInfo();
 let currentJobId = null;
 let pollTimer = null;
 let pendingFolderPath = null;
+let currentDuplicates = [];
 
 document.getElementById('startBtn').onclick = async () => {
   const folderPath = document.getElementById('folderPath').value;
   document.getElementById('errorMsg').textContent = '';
+  if (!document.getElementById('saveSettingsBtn').disabled) {
+    document.getElementById('errorMsg').textContent = 'ابتدا تغییرات تنظیمات را ذخیره کنید.';
+    return;
+  }
   if (!folderPath) {
     document.getElementById('errorMsg').textContent = 'مسیر پوشه را وارد کنید.';
     return;
@@ -297,17 +410,24 @@ document.getElementById('startBtn').onclick = async () => {
   }
 };
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
+  })[char]);
+}
+
 function fieldRow(label, value) {
-  return `<span class="dup-field"><b>${label}:</b> ${value || '-'}</span>`;
+  return `<span class="dup-field"><b>${escapeHtml(label)}:</b> ${escapeHtml(value || '-')}</span>`;
 }
 
 function showDupModal(duplicates) {
+  currentDuplicates = duplicates;
   const list = document.getElementById('dupList');
   list.innerHTML = duplicates.map((d, i) => {
     const e = d.existing;
     return `
-    <div class="dup-row" data-filename="${d.filename}">
-      <div class="dup-name">${d.filename}</div>
+    <div class="dup-row" data-index="${i}" data-filename="${escapeHtml(d.filename)}">
+      <div class="dup-name">${escapeHtml(d.filename)}</div>
       <div class="dup-existing-info">
         ${fieldRow('نام', e.first_name)} ${fieldRow('نام خانوادگی', e.last_name)}
         ${fieldRow('کد ملی', e.national_id)} ${fieldRow('جنسیت', e.gender)}
@@ -322,14 +442,51 @@ function showDupModal(duplicates) {
       </div>
     </div>`;
   }).join('');
+  document.getElementById('dupFilterField').value = 'all';
+  document.getElementById('dupFilterQuery').value = '';
+  applyDuplicateFilter();
   document.getElementById('dupModalOverlay').style.display = 'flex';
 }
 
+function duplicateSearchText(item, field) {
+  if (field === 'filename') return item.filename || '';
+  if (field === 'all') {
+    return [item.filename, ...Object.values(item.existing || {})].join(' ');
+  }
+  return (item.existing || {})[field] || '';
+}
+
+function applyDuplicateFilter() {
+  const field = document.getElementById('dupFilterField').value;
+  const query = document.getElementById('dupFilterQuery').value.trim().toLocaleLowerCase('fa');
+  let visible = 0;
+  document.querySelectorAll('.dup-row').forEach(row => {
+    const item = currentDuplicates[Number(row.dataset.index)];
+    const matches = !query || String(duplicateSearchText(item, field))
+      .toLocaleLowerCase('fa').includes(query);
+    row.style.display = matches ? '' : 'none';
+    if (matches) visible += 1;
+  });
+  document.getElementById('dupVisibleCount').textContent =
+    `${visible} از ${currentDuplicates.length} مورد`;
+}
+
+document.getElementById('dupFilterField').addEventListener('change', applyDuplicateFilter);
+document.getElementById('dupFilterQuery').addEventListener('input', applyDuplicateFilter);
+document.getElementById('dupClearFilter').onclick = () => {
+  document.getElementById('dupFilterField').value = 'all';
+  document.getElementById('dupFilterQuery').value = '';
+  applyDuplicateFilter();
+};
 document.getElementById('dupAllReprocess').onclick = () => {
-  document.querySelectorAll('.dup-row').forEach(row => row.querySelector('input[value=reprocess]').checked = true);
+  document.querySelectorAll('.dup-row').forEach(row => {
+    if (row.style.display !== 'none') row.querySelector('input[value=reprocess]').checked = true;
+  });
 };
 document.getElementById('dupAllSkip').onclick = () => {
-  document.querySelectorAll('.dup-row').forEach(row => row.querySelector('input[value=skip]').checked = true);
+  document.querySelectorAll('.dup-row').forEach(row => {
+    if (row.style.display !== 'none') row.querySelector('input[value=skip]').checked = true;
+  });
 };
 document.getElementById('dupCancelBtn').onclick = () => {
   document.getElementById('dupModalOverlay').style.display = 'none';
@@ -348,17 +505,23 @@ document.getElementById('dupConfirmBtn').onclick = async () => {
 };
 
 async function startJob(folderPath, decisions) {
+  const preflightBox = document.getElementById('preflightMsg');
+  preflightBox.textContent = 'در حال بررسی واقعی اعتبار API Key، دسترسی مدل و سهمیه/شارژ؛ هنوز هیچ عکس واقعی ارسال نشده است...';
+  document.getElementById('startBtn').disabled = true;
   const data = await apiFetch('/start', {method: 'POST', body: JSON.stringify({folder_path: folderPath, duplicate_decisions: decisions})});
   if (!data.ok) {
     document.getElementById('errorMsg').textContent = data.error;
+    if (data.validation) renderValidation(data.validation, preflightBox);
+    else preflightBox.textContent = '';
+    document.getElementById('startBtn').disabled = false;
     return;
   }
+  renderValidation(data.validation || {ok: true, providers: []}, preflightBox);
   currentJobId = data.job_id;
   beginPollingUI();
 }
 
 function beginPollingUI() {
-  window.__rateLimitAlertShown = false;
   document.getElementById('progressWrap').style.display = 'block';
   document.getElementById('startBtn').disabled = true;
   document.getElementById('cancelBtn').disabled = false;
@@ -383,7 +546,13 @@ async function pollStatus() {
   document.getElementById('progressBar').style.width = percent + '%';
   document.getElementById('progressText').textContent =
     `${data.processed} از ${data.total} عکس پردازش شد (${percent}%) — آخرین فایل: ${data.current_file || '-'}`;
-  document.getElementById('log').innerHTML = data.log.slice(-10).map(l => `<div>${l}</div>`).join('');
+  const jobLog = document.getElementById('log');
+  jobLog.innerHTML = '';
+  data.log.slice(-10).forEach(line => {
+    const div = document.createElement('div');
+    div.textContent = line;
+    jobLog.appendChild(div);
+  });
 
   if (data.finished) {
     clearInterval(pollTimer);
@@ -392,12 +561,11 @@ async function pollStatus() {
     document.getElementById('spinner').style.display = 'none';
     if (data.error) {
       document.getElementById('errorMsg').textContent = data.error;
-      if (data.rate_limited && !window.__rateLimitAlertShown) {
-        window.__rateLimitAlertShown = true;
-        alert('⛔ محدودیت نرخ درخواست (Rate Limit)\n\n' + data.error);
-      }
     } else {
       document.getElementById('progressText').textContent += ' — پایان یافت ✔';
+      if (data.warning) {
+        document.getElementById('errorMsg').textContent = data.warning;
+      }
     }
   } else {
     document.getElementById('spinner').style.display = 'inline-block';

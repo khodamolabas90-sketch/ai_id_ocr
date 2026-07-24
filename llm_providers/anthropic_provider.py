@@ -1,10 +1,10 @@
-"""
-پرووایدر Anthropic (Claude). از قابلیت Tool Use برای تضمین خروجی
-ساختاریافته JSON استفاده می‌شود.
-"""
+"""پرووایدر Anthropic Claude با Tool Use برای خروجی ساختاریافته."""
+import json
 import time
 
 import anthropic
+
+import model_exchange_log
 
 from . import common
 
@@ -18,83 +18,139 @@ KNOWN_MODELS = [
 ]
 
 logger = common.logger
-
 _TOOL_NAME = "submit_ocr_results"
 _TOOLS = [{
     "name": _TOOL_NAME,
-    "description": "Submit the OCR extraction results for every image received in this message.",
+    "description": "Submit the OCR extraction results for every received IMAGE_ID.",
     "input_schema": common.RESPONSE_SCHEMA,
 }]
 
 
-def ocr_batch(api_key: str, model: str, image_paths: list, max_retries: int = 4,
-              timeout_seconds: float = 120, cancel_event=None) -> dict:
+def _message_dump(message) -> str:
+    if hasattr(message, "model_dump_json"):
+        try:
+            return message.model_dump_json(indent=2)
+        except (TypeError, ValueError):
+            pass
+    return str(message)
+
+
+def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
+    client = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds)
+    content = [
+        {"type": "text", "text": "Preflight vision check. Reply only with OK."},
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": common.validation_image_b64(),
+            },
+        },
+    ]
+    model_exchange_log.log_request(
+        PROVIDER_ID,
+        model,
+        {
+            "purpose": "preflight",
+            "text": "Preflight vision check. Reply only with OK.",
+            "image": "[embedded 96x48 validation JPEG; base64 omitted]",
+        },
+        request_kind="preflight",
+    )
+    try:
+        message = client.messages.create(
+            model=model,
+            max_tokens=3,
+            messages=[{"role": "user", "content": content}],
+        )
+        raw = _message_dump(message)
+    except Exception as exc:
+        safe_error = common.redact_secret(exc, api_key)
+        model_exchange_log.log_response(
+            PROVIDER_ID, model, safe_error, request_kind="preflight", status="error"
+        )
+        raise RuntimeError(safe_error) from exc
+    model_exchange_log.log_response(
+        PROVIDER_ID, model, raw, request_kind="preflight"
+    )
+    if not message.content:
+        raise RuntimeError("مدل در آزمون پیش‌پرواز هیچ پاسخی برنگرداند.")
+    return True
+
+
+def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
+              timeout_seconds: float = 120, cancel_event=None,
+              system_prompt: str = "", caravan_names=None) -> dict:
     client = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds)
 
-    content = [{"type": "text", "text": common.SYSTEM_PROMPT}]
+    content = [{"type": "text", "text": system_prompt or common.DEFAULT_SYSTEM_PROMPT}]
     total_bytes = 0
-    for idx, path in enumerate(image_paths):
-        b64, mime, size = common.load_image_b64(path)
+    for image in images:
+        b64, _mime, size = common.load_image_b64(image.upload_path)
         total_bytes += size
-        content.append({"type": "text", "text": f"Image {idx}:"})
+        content.append({"type": "text", "text": common.image_binding_text(image)})
         content.append({
             "type": "image",
-            "source": {"type": "base64", "media_type": mime, "data": b64},
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": b64},
         })
 
+    request_summary = {
+        "system_prompt": system_prompt,
+        "images": [common.image_log_descriptor(image) for image in images],
+        "tools": _TOOLS,
+        "tool_choice": {"type": "tool", "name": _TOOL_NAME},
+    }
     logger.info(
-        f"[Claude] ارسال دسته‌ای شامل {len(image_paths)} عکس در یک پیام واحد "
-        f"(حجم کل تقریبی: {total_bytes / 1024:.0f} کیلوبایت، مدل: {model})"
+        f"[Claude] آماده‌سازی دستهٔ {len(images)} عکسی "
+        f"({total_bytes / 1024:.0f} کیلوبایت، مدل: {model})"
     )
 
     def _call():
-        t0 = time.monotonic()
-        message = client.messages.create(
-            model=model,
-            max_tokens=4096,
-            tools=_TOOLS,
-            tool_choice={"type": "tool", "name": _TOOL_NAME},
-            messages=[{"role": "user", "content": content}],
-        )
-        elapsed = time.monotonic() - t0
-        speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
-        logger.info(
-            f"[Claude] پاسخ در {elapsed:.1f} ثانیه دریافت شد "
-            f"(سرعت تقریبی ارسال/دریافت: {speed_kbps:.0f} کیلوبایت بر ثانیه)"
-        )
+        model_exchange_log.log_request(PROVIDER_ID, model, request_summary)
+        started = time.monotonic()
+        try:
+            message = client.messages.create(
+                model=model,
+                max_tokens=4096,
+                tools=_TOOLS,
+                tool_choice={"type": "tool", "name": _TOOL_NAME},
+                messages=[{"role": "user", "content": content}],
+            )
+        except Exception as exc:
+            safe_error = common.redact_secret(exc, api_key)
+            model_exchange_log.log_response(PROVIDER_ID, model, safe_error, status="error")
+            raise RuntimeError(safe_error) from exc
+
+        elapsed = time.monotonic() - started
+        raw_dump = _message_dump(message)
         for block in message.content:
-            if block.type == "tool_use":
-                return block.input
-        raw_dump = "\n".join(
-            getattr(b, "text", None) or str(b) for b in message.content
+            if block.type == "tool_use" and block.name == _TOOL_NAME:
+                model_exchange_log.log_response(
+                    PROVIDER_ID,
+                    model,
+                    json.dumps(block.input, ensure_ascii=False, indent=2),
+                )
+                speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
+                logger.info(
+                    f"[Claude] پاسخ در {elapsed:.1f} ثانیه دریافت شد "
+                    f"(سرعت تقریبی: {speed_kbps:.0f} کیلوبایت/ثانیه)"
+                )
+                return common.map_results_to_images(
+                    block.input,
+                    images,
+                    caravan_names=caravan_names,
+                    raw_response=raw_dump,
+                )
+
+        model_exchange_log.log_response(
+            PROVIDER_ID, model, raw_dump, status="error"
         )
         raise common.ModelResponseError(
-            "مدل خروجی ساختاریافته مورد انتظار را برنگرداند", raw_response=raw_dump
+            "مدل خروجی ساختاریافتهٔ مورد انتظار را برنگرداند",
+            raw_response=raw_dump,
         )
 
-    try:
-        data = common.retry_call(_call, max_retries, timeout_seconds, cancel_event=cancel_event)
-        results_by_index = {item.get("image_index"): item for item in data.get("results", [])}
-
-        output = {}
-        for idx, path in enumerate(image_paths):
-            item = results_by_index.get(idx)
-            if item is None:
-                logger.warning(f"[Claude] برای تصویر شماره {idx} ({path}) پاسخی برنگشت")
-                record = {field: common.ERROR_VALUE for field in common.REQUIRED_FIELDS}
-                record["notes"] = ""
-                record["ocr_status"] = "بدون پاسخ از مدل"
-                record["raw_response"] = ""
-                output[path] = record
-            else:
-                output[path] = common.postprocess_record(item)
-        return output
-    except common.OperationCancelled:
-        logger.info("[Claude] این دسته به‌دلیل درخواست توقف کاربر لغو شد.")
-        return common.build_error_records(image_paths, notes="پردازش توسط کاربر متوقف شد.", ocr_status="لغو شده توسط کاربر")
-    except common.RateLimitExceeded:
-        raise
-    except Exception as e:
-        raw = getattr(e, "raw_response", "") or str(e)
-        logger.error(f"[Claude] همه تلاش‌ها برای این دسته ناموفق بود: {e}")
-        return common.build_error_records(image_paths, notes=str(e), raw_response=raw)
+    return common.retry_call(
+        _call, max_retries, timeout_seconds, cancel_event=cancel_event
+    )
