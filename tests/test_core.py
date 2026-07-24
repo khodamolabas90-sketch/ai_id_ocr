@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -12,7 +13,9 @@ import config
 import excel_manager
 import image_preprocessor
 import llm_providers
-from llm_providers import common
+import model_exchange_log
+import native_dialogs
+from llm_providers import common, gemini_provider
 
 
 def fake_image(image_id):
@@ -133,14 +136,18 @@ class ImagePreprocessorTests(unittest.TestCase):
             self.skipTest("pillow-heif نصب نیست")
         with tempfile.TemporaryDirectory() as folder:
             source = os.path.join(folder, "phone_photo.heic")
+            output = os.path.join(folder, "converted.jpg")
             pillow_heif.from_pillow(
                 Image.new("RGB", (320, 200), "white")
             ).save(source, quality=90)
-            data, width, height, _quality = (
-                image_preprocessor.convert_to_jpeg_bytes(source, 100_000)
+            width, height, _quality, file_size = (
+                image_preprocessor.convert_to_jpeg_file(
+                    source, output, 100_000
+                )
             )
-            self.assertTrue(data.startswith(b"\xff\xd8"))
-            self.assertLessEqual(len(data), 100_000)
+            with open(output, "rb") as converted:
+                self.assertEqual(converted.read(2), b"\xff\xd8")
+            self.assertLessEqual(file_size, 100_000)
             self.assertEqual((width, height), (320, 200))
 
 
@@ -229,6 +236,43 @@ class ExcelManagerTests(unittest.TestCase):
             self.assertIn(excel_manager.HEADER_RECORD_ID, headers)
             migrated.close()
 
+    def test_bulk_delete_is_atomic_and_removes_selected_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            excel_path = os.path.join(folder, "db.xlsx")
+            paths = []
+            for index in range(3):
+                path = os.path.join(folder, f"person-{index}.jpg")
+                Image.new("RGB", (20, 20), "white").save(path)
+                paths.append(path)
+            excel_manager.append_records(
+                excel_path, [self._record(path) for path in paths]
+            )
+            table = excel_manager.read_sheet_as_table(
+                excel_path, excel_manager.SHEET_PEOPLE
+            )
+            selected_ids = [table["row_ids"][0], table["row_ids"][2]]
+            ok, message, count = excel_manager.delete_person_records(
+                excel_path, selected_ids
+            )
+            self.assertTrue(ok, message)
+            self.assertEqual(count, 2)
+            remaining = excel_manager.read_sheet_as_table(
+                excel_path, excel_manager.SHEET_PEOPLE
+            )
+            self.assertEqual(len(remaining["rows"]), 1)
+            self.assertEqual(remaining["row_ids"], [table["row_ids"][1]])
+
+            before = remaining["rows"]
+            ok, _message, count = excel_manager.delete_person_records(
+                excel_path, [remaining["row_ids"][0], "missing"]
+            )
+            self.assertFalse(ok)
+            self.assertEqual(count, 0)
+            after = excel_manager.read_sheet_as_table(
+                excel_path, excel_manager.SHEET_PEOPLE
+            )
+            self.assertEqual(after["rows"], before)
+
 
 class ProviderFallbackTests(unittest.TestCase):
     def settings(self):
@@ -271,6 +315,293 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("سهمیه", result["error"])
 
+    def test_same_provider_can_use_different_models_in_priorities(self):
+        settings = self.settings()
+        settings["model_priority"] = [
+            {"provider": "gemini", "model": "gemini-first"},
+            {"provider": "gemini", "model": "gemini-second"},
+        ]
+        gemini = llm_providers.PROVIDERS["gemini"]["module"]
+        success_record = common.postprocess_record(
+            valid_raw("img_a"), caravan_names=["کاروان الف"]
+        )
+        with mock.patch.object(
+            gemini,
+            "ocr_batch",
+            side_effect=[RuntimeError("first unavailable"), {"img_a": success_record}],
+        ) as call:
+            result = llm_providers.run_ocr_batch_with_fallback(
+                settings, [fake_image("img_a")]
+            )
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(
+            [item.kwargs["model"] for item in call.call_args_list],
+            ["gemini-first", "gemini-second"],
+        )
+        self.assertEqual(
+            result["img_a"]["model_used"], "gemini / gemini-second"
+        )
+
+    def test_credit_exhaustion_never_falls_back(self):
+        settings = self.settings()
+        gemini = llm_providers.PROVIDERS["gemini"]["module"]
+        openai = llm_providers.PROVIDERS["openai"]["module"]
+        with mock.patch.object(
+            gemini,
+            "ocr_batch",
+            side_effect=common.CreditExhausted("insufficient credit balance"),
+        ), mock.patch.object(openai, "ocr_batch") as second:
+            with self.assertRaises(common.CreditExhausted):
+                llm_providers.run_ocr_batch_with_fallback(
+                    settings, [fake_image("img_a")]
+                )
+        second.assert_not_called()
+
+
+class CostControlTests(unittest.TestCase):
+    def test_gemini_generation_config_minimizes_thinking_and_media_tokens(self):
+        flash = gemini_provider._generation_config(
+            "gemini-3.5-flash", 8, {
+                "gemini_media_resolution": "medium",
+                "max_output_tokens_per_image": 512,
+            }
+        )
+        self.assertEqual(
+            flash["thinkingConfig"], {"thinkingLevel": "minimal"}
+        )
+        self.assertEqual(
+            flash["mediaResolution"], "MEDIA_RESOLUTION_MEDIUM"
+        )
+        self.assertEqual(flash["maxOutputTokens"], 4096)
+        self.assertNotIn("temperature", flash)
+
+        pro = gemini_provider._generation_config(
+            "gemini-2.5-pro", 1, {}
+        )
+        self.assertEqual(pro["thinkingConfig"], {"thinkingBudget": 128})
+
+    def test_invalid_model_response_is_not_retried_and_credit_is_fatal(self):
+        calls = []
+
+        def invalid_response():
+            calls.append(1)
+            raise common.ModelResponseError("invalid paid response")
+
+        with self.assertRaises(common.ModelResponseError):
+            common.retry_call(invalid_response, max_retries=5)
+        self.assertEqual(len(calls), 1)
+
+        with self.assertRaises(common.CreditExhausted):
+            common.retry_call(
+                lambda: (_ for _ in ()).throw(
+                    RuntimeError("HTTP 429: insufficient credit balance")
+                ),
+                max_retries=5,
+            )
+
+    def test_transient_503_retries_but_permanent_404_does_not(self):
+        transient_calls = []
+
+        def transient_then_ok():
+            transient_calls.append(1)
+            if len(transient_calls) == 1:
+                raise common.ProviderHTTPError(503, "HTTP 503")
+            return "ok"
+
+        with mock.patch.object(common.time, "sleep"):
+            self.assertEqual(
+                common.retry_call(transient_then_ok, max_retries=2),
+                "ok",
+            )
+        self.assertEqual(len(transient_calls), 2)
+
+        permanent_calls = []
+
+        def missing_model():
+            permanent_calls.append(1)
+            raise common.ProviderHTTPError(404, "HTTP 404")
+
+        with self.assertRaises(common.ProviderHTTPError):
+            common.retry_call(missing_model, max_retries=5)
+        self.assertEqual(len(permanent_calls), 1)
+
+    def test_model_exchange_log_keeps_reported_usage(self):
+        model_exchange_log.clear_events()
+        model_exchange_log.log_response(
+            "gemini",
+            "test",
+            "{}",
+            usage={
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "cache_tokens": 10,
+                "thinking_tokens": 5,
+            },
+        )
+        event = model_exchange_log.get_events()[0]
+        self.assertEqual(event["usage"]["input_tokens"], 100)
+        self.assertEqual(event["usage"]["thinking_tokens"], 5)
+
+
+class PipelineTests(unittest.TestCase):
+    @staticmethod
+    def _job_state():
+        return {
+            "total": 0,
+            "processed": 0,
+            "failed": 0,
+            "current_file": "",
+            "finished": False,
+            "error": None,
+            "warning": None,
+            "cancel": False,
+            "log": [],
+        }
+
+    @staticmethod
+    def _settings(excel_path, batch_size=2, workers=2):
+        return {
+            "model_priority": [
+                {"provider": "gemini", "model": "gemini-test"}
+            ],
+            "providers": {
+                "gemini": {"api_key": "test", "model": "gemini-test"}
+            },
+            "batch_size": batch_size,
+            "parallel_workers": workers,
+            "request_timeout_seconds": 10,
+            "max_image_size_mb": 0.2,
+            "max_attempts_per_model": 1,
+            "max_output_tokens_per_image": 512,
+            "gemini_media_resolution": "medium",
+            "caravan_names": ["کاروان الف"],
+            "main_prompt": "",
+            "excel_path": excel_path,
+        }
+
+    def test_compression_is_persisted_and_first_batch_starts_early(self):
+        import app as app_module
+
+        with tempfile.TemporaryDirectory() as folder:
+            for index in range(4):
+                Image.effect_noise((900, 700), 40).convert("RGB").save(
+                    os.path.join(folder, f"photo-{index}.png")
+                )
+            excel_path = os.path.join(folder, "db.xlsx")
+            job_id = "pipeline-test"
+            app_module.JOBS[job_id] = self._job_state()
+            app_module.JOB_CANCEL_EVENTS[job_id] = threading.Event()
+
+            first_ocr_started = threading.Event()
+            third_image_saw_ocr = []
+            batch_sizes = []
+            original_prepare = image_preprocessor.prepare_image
+
+            def tracked_prepare(*args, **kwargs):
+                if kwargs.get("sequence") == 2:
+                    third_image_saw_ocr.append(
+                        first_ocr_started.wait(timeout=2)
+                    )
+                return original_prepare(*args, **kwargs)
+
+            def fake_ocr(_settings, batch, cancel_event=None):
+                batch_sizes.append(len(batch))
+                first_ocr_started.set()
+                return {
+                    image.image_id: {
+                        **common.postprocess_record(
+                            valid_raw(image.image_id),
+                            caravan_names=["کاروان الف"],
+                        ),
+                        "model_used": "gemini / gemini-test",
+                    }
+                    for image in batch
+                }
+
+            with mock.patch.object(
+                app_module.image_preprocessor,
+                "prepare_image",
+                side_effect=tracked_prepare,
+            ), mock.patch.object(
+                app_module.llm_providers,
+                "run_ocr_batch_with_fallback",
+                side_effect=fake_ocr,
+            ):
+                app_module.run_job(
+                    job_id,
+                    folder,
+                    self._settings(excel_path),
+                    {},
+                )
+
+            job = app_module.JOBS.pop(job_id)
+            self.assertTrue(job["finished"])
+            self.assertIsNone(job["error"])
+            self.assertEqual(job["processed"], 4)
+            self.assertEqual(sorted(batch_sizes), [2, 2])
+            self.assertEqual(third_image_saw_ocr, [True])
+            compressed_folder = job["compressed_folder"]
+            self.assertTrue(
+                os.path.commonpath([compressed_folder, folder]) == folder
+            )
+            self.assertEqual(
+                len([
+                    name for name in os.listdir(compressed_folder)
+                    if name.endswith(".jpg")
+                ]),
+                4,
+            )
+
+    def test_credit_exhaustion_stops_new_batches(self):
+        import app as app_module
+
+        with tempfile.TemporaryDirectory() as folder:
+            for index in range(6):
+                Image.new("RGB", (300, 200), "white").save(
+                    os.path.join(folder, f"photo-{index}.jpg")
+                )
+            excel_path = os.path.join(folder, "db.xlsx")
+            job_id = "credit-test"
+            app_module.JOBS[job_id] = self._job_state()
+            app_module.JOB_CANCEL_EVENTS[job_id] = threading.Event()
+            calls = []
+
+            def no_credit(_settings, batch, cancel_event=None):
+                calls.append(batch[0].image_id)
+                raise common.CreditExhausted("insufficient credit balance")
+
+            with mock.patch.object(
+                app_module.llm_providers,
+                "run_ocr_batch_with_fallback",
+                side_effect=no_credit,
+            ):
+                app_module.run_job(
+                    job_id,
+                    folder,
+                    self._settings(excel_path, batch_size=1, workers=1),
+                    {},
+                )
+
+            job = app_module.JOBS.pop(job_id)
+            self.assertTrue(job["finished"])
+            self.assertTrue(job["credit_exhausted"])
+            self.assertIn("فوراً متوقف", job["error"])
+            self.assertLess(len(calls), 6)
+            self.assertEqual(job["processed"], 0)
+
+
+class NativeViewerTests(unittest.TestCase):
+    def test_windows_default_app_is_used_for_image(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "person.jpg")
+            Image.new("RGB", (10, 10), "white").save(path)
+            with mock.patch.object(native_dialogs.sys, "platform", "win32"), \
+                 mock.patch.object(
+                     native_dialogs.os, "startfile", create=True
+                 ) as startfile:
+                native_dialogs.open_with_default_app(path)
+            startfile.assert_called_once_with(os.path.normpath(path))
+
 
 class ConfigMigrationTests(unittest.TestCase):
     def test_old_single_provider_settings_are_migrated(self):
@@ -285,9 +616,37 @@ class ConfigMigrationTests(unittest.TestCase):
                     )
                 settings = config.load_settings()
                 self.assertEqual(settings["provider_priority"], ["openai"])
+                self.assertEqual(
+                    settings["model_priority"],
+                    [{"provider": "openai", "model": "gpt-4o"}],
+                )
                 self.assertEqual(settings["max_attempts_per_model"], 7)
         finally:
             config.CONFIG_PATH = old_path
+
+    def test_untouched_legacy_default_prompt_is_migrated_only_by_fingerprint(self):
+        old_path = config.CONFIG_PATH
+        old_fingerprint = config._LEGACY_BUNDLED_PROMPT_SHA256
+        legacy_prompt = "legacy bundled prompt"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                config.CONFIG_PATH = os.path.join(folder, "settings.json")
+                config._LEGACY_BUNDLED_PROMPT_SHA256 = (
+                    config.hashlib.sha256(legacy_prompt.encode("utf-8")).hexdigest()
+                )
+                with open(config.CONFIG_PATH, "w", encoding="utf-8") as output:
+                    json.dump({"main_prompt": legacy_prompt}, output)
+                self.assertEqual(config.load_settings()["main_prompt"], "")
+
+                with open(config.CONFIG_PATH, "w", encoding="utf-8") as output:
+                    json.dump({"main_prompt": legacy_prompt + " customized"}, output)
+                self.assertEqual(
+                    config.load_settings()["main_prompt"],
+                    legacy_prompt + " customized",
+                )
+        finally:
+            config.CONFIG_PATH = old_path
+            config._LEGACY_BUNDLED_PROMPT_SHA256 = old_fingerprint
 
 
 if __name__ == "__main__":
