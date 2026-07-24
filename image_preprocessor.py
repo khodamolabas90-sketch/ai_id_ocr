@@ -6,7 +6,6 @@ RGB تبدیل می‌شود. کیفیت JPEG با جستجوی دودویی ر�
 می‌شود و فقط در صورتی که کاهش کیفیت کافی نباشد، ابعاد تصویر به‌تدریج کم
 می‌شود تا سقف حجمی تنظیم‌شده رعایت شود.
 """
-import io
 import math
 import os
 import uuid
@@ -67,43 +66,48 @@ def _to_rgb(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
-def _encode_jpeg(image: Image.Image, quality: int) -> bytes:
-    output = io.BytesIO()
+def _encode_jpeg_to_path(image: Image.Image, quality: int, output_path: str) -> int:
+    """JPEG را مستقیم روی دیسک می‌نویسد و اندازهٔ فایل را برمی‌گرداند."""
     image.save(
-        output,
+        output_path,
         format="JPEG",
         quality=quality,
         optimize=True,
         progressive=True,
     )
-    return output.getvalue()
+    return os.path.getsize(output_path)
 
 
-def _best_quality_under_limit(image: Image.Image, max_bytes: int):
-    """(bytes, quality) یا (None, None) اگر کیفیت حداقل هم جا نشود."""
+def _best_quality_under_limit(image: Image.Image, max_bytes: int, candidate_path: str):
+    """بهترین کیفیت را با فایل آزمایشی دیسکی پیدا می‌کند."""
     low = MIN_JPEG_QUALITY
     high = MAX_JPEG_QUALITY
-    best_data = None
     best_quality = None
     while low <= high:
         quality = (low + high) // 2
-        data = _encode_jpeg(image, quality)
-        if len(data) <= max_bytes:
-            best_data = data
+        size = _encode_jpeg_to_path(image, quality, candidate_path)
+        if size <= max_bytes:
             best_quality = quality
             low = quality + 1
         else:
             high = quality - 1
-    return best_data, best_quality
+    if best_quality is None:
+        return None, None
+    best_size = _encode_jpeg_to_path(image, best_quality, candidate_path)
+    return best_quality, best_size
 
 
-def convert_to_jpeg_bytes(source_path: str, max_bytes: int):
+def convert_to_jpeg_file(source_path: str, output_path: str, max_bytes: int):
     """
-    تصویر را با بیشترین کیفیت عملی به JPEG زیر max_bytes تبدیل می‌کند.
-    خروجی: (jpeg_bytes, width, height, quality)
+    تصویر را بدون نگه‌داشتن خروجی فشرده در RAM، مستقیم به یک JPEG دیسکی
+    زیر max_bytes تبدیل می‌کند.
+    خروجی: (width, height, quality, file_size)
     """
     if max_bytes < 50_000:
         raise ImagePreparationError("حداکثر حجم تصویر نباید کمتر از ۵۰ کیلوبایت باشد.")
+    output_path = os.path.abspath(output_path)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    candidate_path = output_path + f".{uuid.uuid4().hex}.part"
     try:
         with Image.open(source_path) as opened:
             image = _to_rgb(opened)
@@ -112,43 +116,76 @@ def convert_to_jpeg_bytes(source_path: str, max_bytes: int):
             f"فایل «{os.path.basename(source_path)}» تصویر معتبر یا قابل‌خواندن نیست: {exc}"
         ) from exc
 
-    while True:
-        data, quality = _best_quality_under_limit(image, max_bytes)
-        if data is not None:
-            return data, image.width, image.height, quality
-
-        min_quality_data = _encode_jpeg(image, MIN_JPEG_QUALITY)
-        longest = max(image.size)
-        if longest <= MIN_DIMENSION:
-            # در ابعاد بسیار کوچک، آخرین راه رعایت سقف استفاده از کیفیت پایین‌تر است.
-            for fallback_quality in range(MIN_JPEG_QUALITY - 1, 29, -5):
-                fallback = _encode_jpeg(image, fallback_quality)
-                if len(fallback) <= max_bytes:
-                    return fallback, image.width, image.height, fallback_quality
-            raise ImagePreparationError(
-                "حتی پس از کاهش ایمن ابعاد و کیفیت، تصویر زیر سقف حجمی تعیین‌شده قرار نگرفت."
+    try:
+        while True:
+            quality, size = _best_quality_under_limit(
+                image, max_bytes, candidate_path
             )
+            if quality is not None:
+                os.replace(candidate_path, output_path)
+                return image.width, image.height, quality, size
 
-        ratio = math.sqrt(max_bytes / max(len(min_quality_data), 1)) * 0.96
-        ratio = min(0.90, max(0.55, ratio))
-        new_width = max(MIN_DIMENSION if image.width >= image.height else 1, int(image.width * ratio))
-        new_height = max(MIN_DIMENSION if image.height >= image.width else 1, int(image.height * ratio))
-        if new_width >= image.width and new_height >= image.height:
-            new_width = max(1, int(image.width * 0.85))
-            new_height = max(1, int(image.height * 0.85))
-        image = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+            min_quality_size = _encode_jpeg_to_path(
+                image, MIN_JPEG_QUALITY, candidate_path
+            )
+            longest = max(image.size)
+            if longest <= MIN_DIMENSION:
+                # در ابعاد بسیار کوچک، آخرین راه رعایت سقف استفاده از کیفیت پایین‌تر است.
+                for fallback_quality in range(MIN_JPEG_QUALITY - 1, 29, -5):
+                    fallback_size = _encode_jpeg_to_path(
+                        image, fallback_quality, candidate_path
+                    )
+                    if fallback_size <= max_bytes:
+                        os.replace(candidate_path, output_path)
+                        return (
+                            image.width,
+                            image.height,
+                            fallback_quality,
+                            fallback_size,
+                        )
+                raise ImagePreparationError(
+                    "حتی پس از کاهش ایمن ابعاد و کیفیت، تصویر زیر سقف حجمی تعیین‌شده قرار نگرفت."
+                )
+
+            ratio = math.sqrt(max_bytes / max(min_quality_size, 1)) * 0.96
+            ratio = min(0.90, max(0.55, ratio))
+            new_width = max(
+                MIN_DIMENSION if image.width >= image.height else 1,
+                int(image.width * ratio),
+            )
+            new_height = max(
+                MIN_DIMENSION if image.height >= image.width else 1,
+                int(image.height * ratio),
+            )
+            if new_width >= image.width and new_height >= image.height:
+                new_width = max(1, int(image.width * 0.85))
+                new_height = max(1, int(image.height * 0.85))
+            resized = image.resize(
+                (new_width, new_height), Image.Resampling.LANCZOS
+            )
+            image.close()
+            image = resized
+    except OSError as exc:
+        raise ImagePreparationError(
+            f"ذخیرهٔ نسخهٔ JPEG روی دیسک ممکن نشد: {exc}"
+        ) from exc
+    finally:
+        image.close()
+        try:
+            if os.path.exists(candidate_path):
+                os.remove(candidate_path)
+        except OSError:
+            pass
 
 
 def prepare_image(source_path: str, output_dir: str, max_bytes: int,
                   sequence: int = 0) -> PreparedImage:
     image_id = f"img_{sequence:05d}_{uuid.uuid4().hex[:12]}"
-    jpeg_data, width, height, _quality = convert_to_jpeg_bytes(source_path, max_bytes)
+    os.makedirs(output_dir, exist_ok=True)
     upload_path = os.path.join(output_dir, image_id + ".jpg")
-    try:
-        with open(upload_path, "wb") as output:
-            output.write(jpeg_data)
-    except OSError as exc:
-        raise ImagePreparationError(f"ذخیرهٔ نسخهٔ موقت JPEG ممکن نشد: {exc}") from exc
+    width, height, _quality, upload_size = convert_to_jpeg_file(
+        source_path, upload_path, max_bytes
+    )
 
     return PreparedImage(
         image_id=image_id,
@@ -156,7 +193,7 @@ def prepare_image(source_path: str, output_dir: str, max_bytes: int,
         upload_path=upload_path,
         original_filename=os.path.basename(source_path),
         original_size=os.path.getsize(source_path),
-        upload_size=len(jpeg_data),
+        upload_size=upload_size,
         width=width,
         height=height,
     )
