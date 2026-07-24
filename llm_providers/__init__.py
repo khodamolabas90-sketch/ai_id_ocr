@@ -57,27 +57,56 @@ def list_providers_for_ui():
 
 
 def get_priority_chain(settings: dict) -> list:
-    raw_priorities = settings.get("provider_priority")
+    raw_priorities = settings.get("model_priority")
     if not raw_priorities:
-        raw_priorities = [settings.get("llm_provider", DEFAULT_PROVIDER)]
+        legacy_priorities = settings.get("provider_priority")
+        if not legacy_priorities:
+            legacy_priorities = [settings.get("llm_provider", DEFAULT_PROVIDER)]
+        raw_priorities = [
+            {
+                "provider": provider_id,
+                "model": settings.get("providers", {})
+                .get(str(provider_id or "").strip(), {})
+                .get("model", ""),
+            }
+            for provider_id in legacy_priorities
+        ]
     if not isinstance(raw_priorities, list):
         raise ConfigurationError("اولویت مدل‌ها باید یک فهرست باشد.")
-    non_empty_priorities = [
-        str(provider_id or "").strip()
-        for provider_id in raw_priorities
-        if str(provider_id or "").strip()
-    ]
+    non_empty_priorities = []
+    for item in raw_priorities:
+        if isinstance(item, dict):
+            provider_id = str(
+                item.get("provider", item.get("provider_id", ""))
+            ).strip()
+            model = str(item.get("model", "")).strip()
+        else:
+            provider_id = str(item or "").strip()
+            model = str(
+                settings.get("providers", {})
+                .get(provider_id, {})
+                .get("model", "")
+            ).strip()
+        if provider_id:
+            non_empty_priorities.append((provider_id, model))
     if len(non_empty_priorities) > 3:
         raise ConfigurationError("حداکثر سه مدل می‌تواند در اولویت‌ها قرار گیرد.")
 
     chain = []
     seen = set()
-    for provider_id in non_empty_priorities:
-        if provider_id in seen:
-            raise ConfigurationError("یک مدل/پرووایدر نمی‌تواند دو بار در اولویت‌ها باشد.")
+    for provider_id, model in non_empty_priorities:
         if provider_id not in PROVIDERS:
             raise ConfigurationError(f"پرووایدر «{provider_id}» شناخته‌شده نیست.")
-        seen.add(provider_id)
+        if not model:
+            raise ConfigurationError(
+                f"برای پرووایدر «{provider_id}» مدل انتخاب نشده است."
+            )
+        identity = (provider_id, model.casefold())
+        if identity in seen:
+            raise ConfigurationError(
+                "یک جفت پرووایدر/مدل نمی‌تواند دو بار در اولویت‌ها باشد."
+            )
+        seen.add(identity)
         provider_info = PROVIDERS[provider_id]
         provider_settings = settings.get("providers", {}).get(provider_id, {})
         chain.append({
@@ -85,7 +114,7 @@ def get_priority_chain(settings: dict) -> list:
             "label": provider_info["label"],
             "module": provider_info["module"],
             "api_key": str(provider_settings.get("api_key", "")).strip(),
-            "model": str(provider_settings.get("model", "")).strip(),
+            "model": model,
         })
 
     if not chain:
@@ -181,11 +210,16 @@ def run_ocr_batch_with_fallback(settings: dict, images: list, *,
                 cancel_event=cancel_event,
                 system_prompt=system_prompt,
                 caravan_names=caravan_names,
+                runtime_options=settings,
             )
             for record in records.values():
                 record["model_used"] = f"{entry['provider_id']} / {entry['model']}"
             return records
         except common.OperationCancelled:
+            raise
+        except common.CreditExhausted:
+            # اتمام اعتبار یک وضعیت حساب است، نه خرابی یک مدل؛ fallback نیز
+            # می‌تواند هزینه/درخواست بیشتری ایجاد کند و باید کل کار متوقف شود.
             raise
         except Exception as exc:
             raw_response = getattr(exc, "raw_response", "") or str(exc)
@@ -207,7 +241,7 @@ def run_ocr_batch_with_fallback(settings: dict, images: list, *,
 def run_ocr_batch(provider_id: str, api_key: str, model: str, images: list,
                   max_retries: int = 4, timeout_seconds: float = 120,
                   cancel_event=None, system_prompt: str = "",
-                  caravan_names=None) -> dict:
+                  caravan_names=None, runtime_options=None) -> dict:
     """رابط سازگاری برای فراخوانی مستقیم یک پرووایدر."""
     provider = PROVIDERS.get(provider_id)
     if provider is None:
@@ -221,4 +255,5 @@ def run_ocr_batch(provider_id: str, api_key: str, model: str, images: list,
         cancel_event=cancel_event,
         system_prompt=system_prompt or common.DEFAULT_SYSTEM_PROMPT,
         caravan_names=caravan_names,
+        runtime_options=runtime_options or {},
     )
