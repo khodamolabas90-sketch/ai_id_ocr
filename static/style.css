@@ -76,6 +76,12 @@ textarea {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+.priority-card {
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  padding: 8px 10px 12px;
+  background: #f8fafc;
+}
 .row-with-btn {
   display: flex;
   gap: 8px;
@@ -315,6 +321,7 @@ button:disabled {
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
+  flex-wrap: wrap;
 }
 .table-toolbar input {
   flex: 1;
@@ -342,6 +349,19 @@ button:disabled {
   position: sticky;
   top: 0;
   z-index: 2;
+}
+.selection-column {
+  width: 34px;
+  min-width: 34px;
+  text-align: center !important;
+}
+.selection-column input {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+.data-table tr.row-selected td {
+  background: #eff6ff;
 }
 .col-header-cell {
   white-space: nowrap;
@@ -501,6 +521,21 @@ button:disabled {
   font-size: 12px;
   font-weight: 700;
   border-bottom: 1px solid rgba(255,255,255,0.15);
+}
+.token-usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.15);
+  direction: rtl;
+}
+.token-usage span {
+  background: rgba(255,255,255,0.12);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
 }
 .exchange-event pre {
   margin: 0;
