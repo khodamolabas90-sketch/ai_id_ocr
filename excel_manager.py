@@ -282,21 +282,60 @@ def update_person_record(excel_path: str, record_id: str, changes: dict):
 
 
 def delete_person_record(excel_path: str, record_id: str):
+    ok, message, _deleted_count = delete_person_records(
+        excel_path, [record_id]
+    )
+    return ok, message
+
+
+def delete_person_records(excel_path: str, record_ids: list):
+    """چند ردیف را در یک تراکنش فایل و با یک save دائمی حذف می‌کند."""
+    if not isinstance(record_ids, list):
+        return False, "فهرست شناسه‌های ردیف معتبر نیست.", 0
+    cleaned_ids = []
+    seen = set()
+    for value in record_ids:
+        record_id = str(value or "").strip()
+        if record_id and record_id not in seen:
+            seen.add(record_id)
+            cleaned_ids.append(record_id)
+    if not cleaned_ids:
+        return False, "هیچ ردیفی برای حذف انتخاب نشده است.", 0
+    if len(cleaned_ids) > 1000:
+        return False, "در هر عملیات حداکثر ۱۰۰۰ ردیف قابل حذف است.", 0
+
     with _lock:
         try:
             workbook, worksheet, mapping = _ensure_workbook_unlocked(excel_path)
-            row_idx = _find_record_row(worksheet, mapping, record_id)
-            if row_idx is None:
+            id_column = mapping[HEADER_RECORD_ID]
+            requested = set(cleaned_ids)
+            rows_by_id = {}
+            for row_idx in range(2, worksheet.max_row + 1):
+                current_id = str(
+                    worksheet.cell(row=row_idx, column=id_column).value or ""
+                )
+                if current_id in requested:
+                    rows_by_id[current_id] = row_idx
+
+            missing = [record_id for record_id in cleaned_ids if record_id not in rows_by_id]
+            if missing:
                 workbook.close()
-                return False, "رکورد پیدا نشد؛ جدول را بروزرسانی کنید."
-            worksheet.delete_rows(row_idx, 1)
+                return (
+                    False,
+                    "حداقل یک رکورد پیدا نشد؛ جدول را بروزرسانی کنید و دوباره تلاش کنید.",
+                    0,
+                )
+
+            for row_idx in sorted(rows_by_id.values(), reverse=True):
+                worksheet.delete_rows(row_idx, 1)
             workbook.save(excel_path)
             workbook.close()
             rebuild_summary_sheet(excel_path)
-            return True, "ردیف به‌صورت دائمی حذف شد."
+            count = len(rows_by_id)
+            return True, f"{count} ردیف به‌صورت دائمی حذف شد.", count
         except Exception as exc:
-            logger.error(f"حذف ردیف اکسل با خطا مواجه شد: {exc}")
-            return False, str(exc)
+            logger.error(f"حذف دسته‌جمعی ردیف‌های اکسل با خطا مواجه شد: {exc}")
+            return False, str(exc), 0
 
 
 def get_person_image_path(excel_path: str, record_id: str, fallback_folder: str = ""):
