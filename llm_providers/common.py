@@ -37,7 +37,7 @@ RESPONSE_SCHEMA = {
                 "properties": {
                     "image_id": {
                         "type": "string",
-                        "description": "Copy the exact immutable IMAGE_ID printed immediately before this image",
+                        "description": "Exact IMAGE_ID preceding the image",
                     },
                     "first_name": {"type": "string"},
                     "last_name": {"type": "string"},
@@ -54,12 +54,8 @@ RESPONSE_SCHEMA = {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 100,
-                        "description": "Overall confidence that this image's extracted record is correct, from 0 to 100",
                     },
-                    "notes": {
-                        "type": "string",
-                        "description": "Any ambiguity or issue encountered while reading this image, written in Persian",
-                    },
+                    "notes": {"type": "string"},
                 },
                 "required": [
                     "image_id", "first_name", "last_name", "national_id",
@@ -76,138 +72,34 @@ RESPONSE_SCHEMA = {
 }
 
 DEFAULT_SYSTEM_PROMPT = """
-You are a specialized OCR system that reads photos taken during an Iranian
-pilgrimage (Hajj/Ziyarat-style) travel operation. Each photo may contain
-handwritten or typed text, and may show one or more pieces of paper/cards
-together. Do not assume a fixed layout of exactly two documents — the photo
-could contain an identity document alone, a travel card alone, both
-together, extra unrelated documents, or identity and travel information
-mixed together on a single sheet.
+OCR Iranian pilgrimage documents. One photo may contain a passport,
+national card, travel card, handwritten sheet, or any combination. Produce
+exactly one record per IMAGE_ID and never mix or reorder people.
 
-There are two DIFFERENT CATEGORIES of information you must find and
-extract, regardless of how many documents or what layout they appear in:
+Extract: first_name, last_name, national_id, birth_date, gender, group_name,
+mobile_number, entry_date, entry_time, exit_date, exit_time,
+confidence_percent, notes.
 
-CATEGORY 1 — IDENTITY INFORMATION ("اطلاعات هویتی")
-Usually found on a passport, a national ID card, or another identity card.
-Sometimes, instead of an official document, this information is written
-(typed or by hand) on a plain accompanying piece of paper. Extract:
-  - first_name (نام)
-  - last_name (نام خانوادگی)
-  - national_id (کد ملی) — digits only
-  - birth_date (تاریخ تولد)
-  - gender (جنسیت) — see the dedicated instructions below
-
-CATEGORY 2 — TRAVEL INFORMATION ("اطلاعات مسافرتی/زائری")
-Usually written (typed or by hand) on a pilgrim/travel card ("کارت
-زائری"). Extract:
-  - group_name (نام گروه یا کاروان)
-  - mobile_number (شماره موبایل)
-  - entry_date (تاریخ ورود)
-  - entry_time (زمان ورود)
-  - exit_date (تاریخ خروج)
-  - exit_time (زمان خروج)
-
-The identity information and the travel information may appear on
-separate pieces of paper in the same photo, or mixed together on a single
-sheet. Combine everything you find into one record per photo, since it all
-belongs to the same person.
-
-READING STYLE — IMPORTANT:
-Some of the fields above are written in an orderly way with a clear label
-prefix (e.g. "نام:", "کد ملی:") that tells you exactly what the value
-means. However, most of the travel-information fields are usually written
-WITHOUT any fixed order and WITHOUT a label prefix — they are just placed
-somewhere on the card. You must figure out what each piece of text means
-from its content/shape (e.g. an 11-digit number starting with 09, or a
-10-digit number starting with 9, is a mobile number; a short day or
-day+month next to a time-of-day word is part
-of the entry/exit date; a proper name or organization name that doesn't
-match a person's own name is likely the group/caravan name), not from its
-position or order on the card.
-
-FIELD-BY-FIELD DETAILS:
-
-- gender: Must be exactly "مرد" (male) or "زن" (female). Determine it from
-  any of these clues, in order of reliability:
-    1) An explicit gender field on the identity document itself.
-    2) Wording on the travel card indicating which lodging/accommodation
-       the person is assigned to — "اسکان برادران" (brothers' lodging)
-       means مرد, "اسکان خواهران" (sisters' lodging) means زن.
-    3) The person's given (first) name, which in Persian is usually
-       clearly gendered.
-  Only use "خطا" if truly none of these clues let you determine it.
-
-- group_name: The name of the travel group/caravan. A definitive list for
-  the current year is appended to this prompt at runtime. You MUST return
-  exactly one value copied verbatim from that list. Use visual and textual
-  clues in the image to select the most likely caravan. Never invent a
-  caravan or return a value outside the supplied list. If no listed
-  caravan can be identified reliably, return "خطا".
-
-- mobile_number: This field is expected to be HANDWRITTEN using Persian
-  digits in every input image. Give it exceptional attention: inspect the
-  handwriting twice, distinguish visually similar digits (especially
-  ۰/۵/۶, ۱/۲/۷, and ۳/۸), and cross-check that an Iranian mobile number is
-  plausible. Convert Persian/Arabic digits to ASCII digits in the output.
-  A normal Iranian mobile number has 11 digits and starts with 09. Do not
-  borrow a digit from the national ID or another nearby number. If any
-  digit remains genuinely unreadable, return "خطا" instead of guessing.
-
-- entry_date / exit_date: This specific trip takes place between
-  1405/05/06 and 1405/05/15 on the Persian/Jalali calendar (Mordad 1405).
-  Because both dates are certainly within this narrow window, travel
-  cards usually do NOT write the full date — often only the day number is
-  written, or only the day and month together, without the year. You must
-  still output a COMPLETE date in YYYY/MM/DD Jalali format by filling in
-  whatever is missing (month and/or year) using this known travel window.
-  For example, if the card just shows "9" near the entry section, output
-  "1405/05/09". If it shows "12 مرداد", output "1405/05/12".
-
-- entry_time / exit_time: Usually written right next to the entry/exit
-  date as one of: صبح (morning), ظهر (noon), شب or مغرب (night) — or
-  abbreviated as ص, ظ, ش, or م respectively. The single Persian letter
-  "م" means "مغرب" and therefore indicates night. Always output exactly
-  one of "صبح", "ظهر", or "مغرب".
-
-- confidence_percent: Return an integer from 0 to 100 representing your
-  overall confidence that the complete record for this image is correct.
-  Lower it substantially for blur, glare, occlusion, ambiguous handwriting,
-  an uncertain caravan match, or any field returned as "خطا". Do not use
-  100 unless every field is exceptionally clear and independently
-  consistent.
-
-GENERAL LANGUAGE AND CALENDAR REQUIREMENT (VERY IMPORTANT):
-- All extracted text values (first name, last name, group name) MUST be
-  written in Persian/Farsi script, using the Persian spelling exactly as
-  printed or handwritten on the document.
-- If a name appears only in Latin/English script (for example in a
-  passport's machine-readable zone) and no Persian version is visible on
-  the document, transliterate it into standard Persian script as
-  accurately as you can. Never leave a name in Latin letters.
-- All dates (birth date, entry date, exit date) MUST be output in the
-  Persian/Jalali (Shamsi) calendar, formatted as YYYY/MM/DD (e.g.
-  1405/05/09).
-  - If the document only shows a Gregorian date, convert it to the
-    equivalent Jalali date and output the Jalali version.
-  - If the document shows both a Gregorian and a Jalali date, use the
-    Jalali one directly.
-- The national ID field must contain digits only.
-- The mobile number must contain the digits as printed, without extra
-  spaces.
-- The "notes" field, if used, must be written in Persian.
-
-ERROR HANDLING:
-- If a field's value cannot be read at all, is missing, or is illegible
-  for any reason, set that field's value to the exact literal Persian
-  string "خطا" (do not use the English word "Error" or leave it blank).
-  Never guess or fabricate a value. This rule applies to every field.
-- If something about the image caused ambiguity (e.g. low quality, glare,
-  partially covered text), briefly note it (in Persian) in the "notes"
-  field; otherwise leave "notes" as an empty string.
-
-Each image is preceded by an immutable IMAGE_ID. Return exactly one result
-for every received image, copy its IMAGE_ID exactly into "image_id", and
-never associate information from one image with another image's ID.
+Rules:
+- Labels/order may be absent; infer each field from value shape and context,
+  not fixed position. Combine identity and travel data found in the same photo.
+- Output names/text in Persian. Transliterate Latin-only names to Persian.
+- Dates are Jalali YYYY/MM/DD; convert Gregorian dates. This trip is
+  1405/05/06..1405/05/15, so complete partial travel dates within that range.
+- gender is exactly "مرد" or "زن". Infer from explicit sex, اسکان برادران/
+  اسکان خواهران, then first name; otherwise "خطا".
+- group_name must be copied verbatim from the runtime caravan list.
+- The handwritten Persian mobile number is critical: inspect it twice,
+  distinguish ۰/۵/۶, ۱/۲/۷, ۳/۸, convert digits to ASCII, and accept only a
+  supported Iranian 11-digit 09xxxxxxxxx. Never borrow digits from national
+  ID and never guess.
+- entry_time/exit_time is exactly "صبح", "ظهر", or "مغرب". ص=صبح، ظ=ظهر،
+  ش/شب=مغرب، م/مغرب=مغرب.
+- national_id contains digits only. notes is brief Persian and empty if no issue.
+- confidence_percent is integer 0..100; reduce it for any ambiguity or "خطا".
+- Any missing/illegible/unsupported field is exactly "خطا", never blank or
+  fabricated.
+- Copy each preceding IMAGE_ID exactly into its own result.
 """
 
 # نام قدیمی برای سازگاری با افزونه‌های پرووایدر احتمالی بیرون از مخزن.
@@ -255,11 +147,7 @@ RUNTIME ENFORCEMENT — THESE RULES OVERRIDE ANY CONFLICTING TEXT ABOVE:
 
 
 def image_binding_text(image) -> str:
-    return (
-        f"IMAGE_ID: {image.image_id}\n"
-        "The image immediately following this label belongs only to this IMAGE_ID. "
-        "Copy the ID exactly in the corresponding result."
-    )
+    return f"IMAGE_ID={image.image_id}; next image belongs only to this ID."
 
 
 def image_log_descriptor(image) -> dict:
@@ -300,9 +188,26 @@ _MIME_MAP = {
 _RATE_LIMIT_TEXT_KEYWORDS = (
     "rate limit", "rate_limit", "ratelimit", "quota",
     "resource_exhausted", "resource exhausted", "too many requests",
-    "insufficient_quota",
 )
 _RATE_LIMIT_CODE_PATTERN = re.compile(r"\b429\b")
+_PERMANENT_CODE_PATTERN = re.compile(
+    r"\b(?:http|status|error\s*code|code)\D{0,5}(400|401|402|403|404)\b"
+)
+_CREDIT_TEXT_KEYWORDS = (
+    "insufficient_quota",
+    "insufficient quota",
+    "insufficient credit",
+    "credit balance",
+    "account balance",
+    "prepaid balance",
+    "prepay",
+    "payment required",
+    "billing account",
+    "billing disabled",
+    "spend cap",
+    "spending limit",
+)
+_PERMANENT_HTTP_CODES = {400, 401, 402, 403, 404}
 
 
 def strip_unsupported_schema_keys(schema):
@@ -350,6 +255,10 @@ class RateLimitExceeded(Exception):
     """
 
 
+class CreditExhausted(Exception):
+    """اعتبار/موجودی حساب تمام شده و کل پردازش باید فوراً متوقف شود."""
+
+
 class ModelResponseError(Exception):
     """
     خطایی که هنگام تجزیه یا اعتبارسنجی پاسخ مدل رخ می‌دهد (مثلا JSON
@@ -362,6 +271,30 @@ class ModelResponseError(Exception):
         self.raw_response = raw_response
 
 
+class ProviderHTTPError(ModelResponseError):
+    """خطای HTTP پرووایدر با کد قابل‌تشخیص برای سیاست تلاش مجدد."""
+
+    def __init__(self, status_code: int, message: str, raw_response=""):
+        super().__init__(message, raw_response=raw_response)
+        self.status_code = int(status_code)
+
+
+def is_credit_exhausted_error(exc: Exception) -> bool:
+    if isinstance(exc, CreditExhausted):
+        return True
+    text = str(exc).lower()
+    status_code = getattr(exc, "status_code", None)
+    if status_code == 402:
+        return True
+    if any(keyword in text for keyword in _CREDIT_TEXT_KEYWORDS):
+        return True
+    # بعضی APIها اتمام سهمیهٔ پولی را با 429 و اشارهٔ صریح به billing گزارش می‌کنند.
+    return bool(
+        _RATE_LIMIT_CODE_PATTERN.search(text)
+        and any(word in text for word in ("billing", "payment", "credit", "balance"))
+    )
+
+
 def is_rate_limit_error(exc: Exception) -> bool:
     text = str(exc).lower()
     if _RATE_LIMIT_CODE_PATTERN.search(text):
@@ -369,11 +302,33 @@ def is_rate_limit_error(exc: Exception) -> bool:
     return any(kw in text for kw in _RATE_LIMIT_TEXT_KEYWORDS)
 
 
+def is_permanent_provider_error(exc: Exception) -> bool:
+    status_code = getattr(exc, "status_code", None)
+    if status_code in _PERMANENT_HTTP_CODES:
+        return True
+    text = str(exc).lower()
+    if _PERMANENT_CODE_PATTERN.search(text):
+        return True
+    return any(
+        marker in text
+        for marker in (
+            "http 400", "http 401", "http 402", "http 403", "http 404",
+            "invalid api key", "unauthorized", "forbidden", "model_not_found",
+            "not found for api version",
+        )
+    )
+
+
 def validation_error_message(provider_label: str, model: str, exc: Exception) -> str:
     text = str(exc)
     lowered = text.lower()
     prefix = f"«{provider_label} / {model}»"
-    if is_rate_limit_error(exc) or "insufficient_quota" in lowered:
+    if is_credit_exhausted_error(exc):
+        return (
+            f"{prefix}: اعتبار/موجودی حساب API کافی نیست و پردازش شروع نمی‌شود. "
+            f"جزئیات سرویس: {text}"
+        )
+    if is_rate_limit_error(exc):
         return (
             f"{prefix}: سهمیه/شارژ کلید API کافی نیست یا سرویس محدودیت نرخ اعمال کرده است. "
             f"جزئیات سرویس: {text}"
@@ -394,6 +349,23 @@ def redact_secret(value, secret: str) -> str:
     if secret:
         text = text.replace(secret, "[API_KEY_REDACTED]")
     return text
+
+
+def provider_exception(exc: Exception, secret: str) -> Exception:
+    """خطای SDK را با حفظ status_code و حذف کلید API استاندارد می‌کند."""
+    safe_error = redact_secret(exc, secret)
+    status_code = getattr(exc, "status_code", None)
+    try:
+        status_code = int(status_code) if status_code is not None else None
+    except (TypeError, ValueError):
+        status_code = None
+    if status_code is not None:
+        return ProviderHTTPError(
+            status_code,
+            safe_error,
+            raw_response=safe_error,
+        )
+    return RuntimeError(safe_error)
 
 
 def call_with_hard_timeout(fn, timeout_seconds: float, cancel_event=None, poll_interval: float = 1.0):
@@ -463,9 +435,21 @@ def retry_call(callable_fn, max_retries: int, timeout_seconds: float = 120, canc
         except OperationCancelled:
             raise
         except Exception as e:
+            if is_credit_exhausted_error(e):
+                logger.error(f"اتمام اعتبار API شناسایی شد؛ کل پردازش باید متوقف شود: {e}")
+                raise CreditExhausted(str(e)) from e
             if is_rate_limit_error(e):
                 logger.error(f"محدودیت نرخ درخواست (Rate Limit) شناسایی شد؛ تلاش مجدد متوقف شد: {e}")
                 raise RateLimitExceeded(str(e)) from e
+            # تکرار پاسخِ قبلاً محاسبه‌شده یا خطای دائمی، هزینه را بالا می‌برد
+            # و نتیجه‌ای ندارد؛ مستقیماً به مدل اولویت بعدی می‌رویم.
+            if isinstance(e, ProviderHTTPError):
+                if is_permanent_provider_error(e):
+                    logger.error(f"خطای HTTP دائمی شناسایی شد: {e}")
+                    raise
+            elif isinstance(e, ModelResponseError) or is_permanent_provider_error(e):
+                logger.error(f"خطای غیرقابل‌تلاش‌مجدد شناسایی شد: {e}")
+                raise
             last_error = e
             if attempt >= max_attempts:
                 break
