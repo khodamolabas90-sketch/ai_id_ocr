@@ -14,10 +14,14 @@
     <input type="text" id="globalSearch" placeholder="جستجوی سراسری در همه ستون‌ها...">
     <button type="button" class="secondary" id="clearFiltersBtn">حذف همه فیلترها</button>
     <button type="button" class="secondary" id="refreshBtn">بروزرسانی</button>
+    {% if editable %}
+    <button type="button" class="danger" id="bulkDeleteBtn" disabled>حذف دائمی انتخاب‌ها</button>
+    <span id="selectedCount" class="msg">۰ ردیف انتخاب شده</span>
+    {% endif %}
     <span id="rowCount" class="msg"></span>
   </div>
   {% if editable %}
-  <p class="hint">برای تغییر یک ردیف «ویرایش» را بزنید. حذف، دائمی و غیرقابل‌بازگشت است.</p>
+  <p class="hint">ردیف‌ها را با چک‌باکس انتخاب و دسته‌جمعی حذف کنید. حذف، دائمی و غیرقابل‌بازگشت است.</p>
   {% endif %}
   <p id="tableMessage" class="error"></p>
   <div class="table-scroll">
@@ -53,6 +57,7 @@ let globalQuery = "";
 let sortCol = null;
 let sortDir = "asc";
 let activeFilterCol = null;
+const selectedRowIds = new Set();
 
 function cellText(cell) {
   return cell === null || cell === undefined ? "" : String(cell);
@@ -80,6 +85,10 @@ async function loadData() {
     cells,
     rowId: ids[index] || null,
   }));
+  const availableIds = new Set(allRows.map(item => item.rowId).filter(Boolean));
+  [...selectedRowIds].forEach(rowId => {
+    if (!availableIds.has(rowId)) selectedRowIds.delete(rowId);
+  });
   buildHeader();
   renderRows();
 }
@@ -87,6 +96,24 @@ async function loadData() {
 function buildHeader() {
   const headerRow = document.getElementById('headerRow');
   headerRow.innerHTML = '';
+  if (CAN_EDIT) {
+    const selection = document.createElement('th');
+    selection.className = 'selection-column';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = 'selectAllVisible';
+    checkbox.title = 'انتخاب همهٔ ردیف‌های نمایش‌داده‌شده';
+    checkbox.onchange = () => {
+      getFilteredRows().forEach(item => {
+        if (!item.rowId) return;
+        if (checkbox.checked) selectedRowIds.add(item.rowId);
+        else selectedRowIds.delete(item.rowId);
+      });
+      renderRows();
+    };
+    selection.appendChild(checkbox);
+    headerRow.appendChild(selection);
+  }
   allHeaders.forEach((header, index) => {
     const th = document.createElement('th');
     th.className = 'col-header-cell';
@@ -249,10 +276,32 @@ function addImageButton(cell, item) {
   button.type = 'button';
   button.className = 'tiny-button image-open-button';
   button.textContent = 'باز کردن تصویر';
-  button.onclick = () => window.open(
-    `/api/table/people/${encodeURIComponent(item.rowId)}/image`,
-    '_blank'
-  );
+  button.onclick = async () => {
+    button.disabled = true;
+    const originalText = button.textContent;
+    button.textContent = 'در حال باز کردن...';
+    try {
+      const data = await jsonFetch(
+        `/api/table/people/${encodeURIComponent(item.rowId)}/open-image`,
+        {method: 'POST', body: '{}'}
+      );
+      if (!data.ok) {
+        document.getElementById('tableMessage').textContent =
+          data.error || 'باز کردن تصویر ناموفق بود.';
+      } else {
+        document.getElementById('tableMessage').textContent = '';
+        button.textContent = 'در Photo Viewer باز شد';
+      }
+    } catch (error) {
+      document.getElementById('tableMessage').textContent =
+        'ارتباط با برنامه برای باز کردن تصویر ناموفق بود.';
+    } finally {
+      setTimeout(() => {
+        button.textContent = originalText;
+        button.disabled = false;
+      }, 1200);
+    }
+  };
   return [filename, button];
 }
 
@@ -264,6 +313,23 @@ function renderRows() {
 
   filtered.forEach(item => {
     const row = document.createElement('tr');
+    if (CAN_EDIT) {
+      const selectionCell = document.createElement('td');
+      selectionCell.className = 'selection-column';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = selectedRowIds.has(item.rowId);
+      checkbox.disabled = !item.rowId;
+      checkbox.onchange = () => {
+        if (checkbox.checked) selectedRowIds.add(item.rowId);
+        else selectedRowIds.delete(item.rowId);
+        row.classList.toggle('row-selected', checkbox.checked);
+        updateSelectionUi(filtered);
+      };
+      selectionCell.appendChild(checkbox);
+      row.appendChild(selectionCell);
+      row.classList.toggle('row-selected', checkbox.checked);
+    }
     item.cells.forEach((cell, index) => {
       const td = document.createElement('td');
       td.dataset.col = index;
@@ -283,6 +349,22 @@ function renderRows() {
 
   document.getElementById('rowCount').textContent =
     `${filtered.length} از ${allRows.length} ردیف نمایش داده شد`;
+  updateSelectionUi(filtered);
+}
+
+function updateSelectionUi(filteredRows = getFilteredRows()) {
+  if (!CAN_EDIT) return;
+  const count = selectedRowIds.size;
+  document.getElementById('selectedCount').textContent =
+    `${count.toLocaleString('fa-IR')} ردیف انتخاب شده`;
+  document.getElementById('bulkDeleteBtn').disabled = count === 0;
+  const visibleIds = filteredRows.map(item => item.rowId).filter(Boolean);
+  const selectedVisible = visibleIds.filter(rowId => selectedRowIds.has(rowId)).length;
+  const selectAll = document.getElementById('selectAllVisible');
+  if (selectAll) {
+    selectAll.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
+    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+  }
 }
 
 function buildActionCell(row, item) {
@@ -362,6 +444,31 @@ async function deleteRow(item) {
     return;
   }
   document.getElementById('tableMessage').textContent = '';
+  selectedRowIds.delete(item.rowId);
+  await loadData();
+}
+
+async function bulkDeleteRows() {
+  const recordIds = [...selectedRowIds];
+  if (!recordIds.length) return;
+  if (!confirm(
+    `${recordIds.length.toLocaleString('fa-IR')} ردیف برای همیشه حذف شود؟ این کار قابل‌بازگشت نیست.`
+  )) return;
+
+  const button = document.getElementById('bulkDeleteBtn');
+  button.disabled = true;
+  const data = await jsonFetch('/api/table/people/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({record_ids: recordIds}),
+  });
+  if (!data.ok) {
+    document.getElementById('tableMessage').textContent =
+      data.error || 'حذف دسته‌جمعی ناموفق بود.';
+    updateSelectionUi();
+    return;
+  }
+  selectedRowIds.clear();
+  document.getElementById('tableMessage').textContent = '';
   await loadData();
 }
 
@@ -382,6 +489,9 @@ document.getElementById('globalSearch').oninput = event => {
 };
 document.getElementById('refreshBtn').onclick = loadData;
 document.getElementById('clearFiltersBtn').onclick = clearAllFilters;
+if (CAN_EDIT) {
+  document.getElementById('bulkDeleteBtn').onclick = bulkDeleteRows;
+}
 document.addEventListener('click', event => {
   const dropdown = document.getElementById('filterDropdown');
   if (!dropdown.classList.contains('hidden') &&
