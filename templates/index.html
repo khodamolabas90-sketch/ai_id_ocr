@@ -33,22 +33,29 @@
   <section class="card">
     <h2>۱. تنظیمات هوش مصنوعی و پردازش</h2>
 
-    {% set priorities = settings.get('provider_priority', [settings.llm_provider]) %}
+    {% set model_priorities = settings.get('model_priority', []) %}
     <h3>اولویت مدل‌ها (حداکثر سه مدل)</h3>
-    <p class="hint">پس از تمام شدن تلاش‌های مدل اول، همان دسته با مدل اولویت بعدی پردازش می‌شود.</p>
+    <p class="hint">هر اولویت مدل مستقل دارد؛ می‌توانید یک سرویس مثل Gemini را چند بار با مدل‌های متفاوت انتخاب کنید.</p>
+    <p class="hint">پیشنهاد کم‌هزینه برای OCR: Gemini 3.1 Flash‑Lite در اولویت اول و یک مدل قوی‌تر فقط به‌عنوان fallback.</p>
     <div class="priority-grid">
       {% for priority_index in range(3) %}
-      <div>
-        <label>اولویت {{ priority_index + 1 }}</label>
-        <select class="model-priority" data-priority="{{ priority_index }}">
-          {% if priority_index > 0 %}<option value="">بدون مدل</option>{% endif %}
+      {% set selected_priority = model_priorities[priority_index] if priority_index < model_priorities|length else {} %}
+      <div class="priority-card">
+        <label>اولویت {{ priority_index + 1 }} — سرویس</label>
+        <select class="priority-provider" data-priority="{{ priority_index }}">
+          <option value="">بدون مدل</option>
           {% for p in providers %}
           <option value="{{ p.id }}"
-            {% if priority_index < priorities|length and priorities[priority_index] == p.id %}selected{% endif %}>
+            {% if selected_priority.get('provider') == p.id %}selected{% endif %}>
             {{ p.label }}
           </option>
           {% endfor %}
         </select>
+        <label>مدل همین اولویت</label>
+        <select class="priority-model-select" data-priority="{{ priority_index }}"></select>
+        <input type="text" class="priority-model-custom"
+               data-priority="{{ priority_index }}"
+               placeholder="نام دقیق مدل" style="display:none; margin-top:6px;">
       </div>
       {% endfor %}
     </div>
@@ -59,17 +66,6 @@
       <label>کلید API — {{ p.label }}</label>
       <input type="password" class="provider-api-key" data-provider="{{ p.id }}"
              value="{{ settings.providers.get(p.id, {}).get('api_key', '') }}">
-      <label>مدل</label>
-      <div class="row-with-btn">
-        <select class="provider-model-select" data-provider="{{ p.id }}">
-          {% for m in p.known_models %}
-          <option value="{{ m }}">{{ m }}</option>
-          {% endfor %}
-          <option value="__custom__">سایر (وارد کردن دستی)...</option>
-        </select>
-      </div>
-      <input type="text" class="provider-model-custom" data-provider="{{ p.id }}"
-             placeholder="نام دقیق مدل را وارد کنید" style="display:none; margin-top:6px;">
     </div>
     {% endfor %}
 
@@ -84,10 +80,23 @@
 
     <label>حداکثر تعداد تلاش برای هر مدل</label>
     <input type="number" id="maxAttempts" min="1" max="10" value="{{ settings.get('max_attempts_per_model', settings.get('max_retries', 4)) }}">
+    <p class="hint">فقط خطاهای گذرای شبکه/سرور دوباره تلاش می‌شوند؛ خطاهای دائمی، پاسخ نامعتبر و اتمام اعتبار تکرار نمی‌شوند تا هزینه اضافه ایجاد نشود.</p>
 
     <label>حداکثر حجم هر عکس پیش از ارسال (مگابایت)</label>
     <input type="number" id="maxImageSizeMb" min="0.05" max="20" step="0.05" value="{{ settings.get('max_image_size_mb', 1.5) }}">
-    <p class="hint">تمام فرمت‌ها، از جمله HEIC/HEIF، ابتدا به JPEG تبدیل می‌شوند و با بیشترین کیفیت ممکن زیر این سقف قرار می‌گیرند.</p>
+    <p class="hint">تمام فرمت‌ها، از جمله HEIC/HEIF، مستقیم در پوشهٔ _ai_id_ocr_jpeg به JPEG دیسکی تبدیل می‌شوند و با بیشترین کیفیت ممکن زیر این سقف قرار می‌گیرند.</p>
+
+    <label>رزولوشن تصویر در Gemini</label>
+    <select id="geminiMediaResolution">
+      <option value="low" {% if settings.get('gemini_media_resolution') == 'low' %}selected{% endif %}>Low — کم‌هزینه‌تر، مناسب تصاویر بسیار واضح</option>
+      <option value="medium" {% if settings.get('gemini_media_resolution', 'medium') == 'medium' %}selected{% endif %}>Medium — تعادل پیشنهادی OCR/هزینه</option>
+      <option value="high" {% if settings.get('gemini_media_resolution') == 'high' %}selected{% endif %}>High — دقیق‌تر برای دست‌خط دشوار، پرهزینه‌تر</option>
+    </select>
+
+    <label>حداکثر توکن خروجی به‌ازای هر عکس</label>
+    <input type="number" id="maxOutputTokensPerImage" min="256" max="2048"
+           value="{{ settings.get('max_output_tokens_per_image', 512) }}">
+    <p class="hint">سقف نهایی متناسب با تعداد عکس‌های دسته محاسبه می‌شود. مقدار پیشنهادی ۵۱۲ مانع خروجی/Thinking بسیار طولانی می‌شود.</p>
 
     <label>فهرست کاروان‌های امسال (هر نام در یک خط)</label>
     <textarea id="caravanNames" rows="8" placeholder="نام کاروان اول&#10;نام کاروان دوم">{{ settings.get('caravan_names', []) | join('\n') }}</textarea>
@@ -214,82 +223,110 @@ const PROVIDERS_INFO = {
   "{{ p.id }}": {
     label: {{ p.label | tojson }},
     known_models: {{ p.known_models | tojson }},
-    current_model: {{ settings.providers.get(p.id, {}).get('model', '') | tojson }}
+    default_model: {{ p.default_model | tojson }}
   },
   {% endfor %}
 };
+const INITIAL_MODEL_PRIORITY = {{ settings.get('model_priority', []) | tojson }};
 
-function initProviderModelSelectors() {
-  for (const [pid, info] of Object.entries(PROVIDERS_INFO)) {
-    const select = document.querySelector(`.provider-model-select[data-provider="${pid}"]`);
-    const customInput = document.querySelector(`.provider-model-custom[data-provider="${pid}"]`);
-    if (info.known_models.includes(info.current_model)) {
-      select.value = info.current_model;
-      customInput.style.display = 'none';
-    } else {
-      select.value = '__custom__';
-      customInput.value = info.current_model;
-      customInput.style.display = 'block';
-    }
-    select.addEventListener('change', () => {
-      customInput.style.display = (select.value === '__custom__') ? 'block' : 'none';
-      refreshPriorityLabels();
-      checkSettingsChanged();
-    });
-    customInput.addEventListener('input', () => {
-      refreshPriorityLabels();
-      checkSettingsChanged();
-    });
+function populatePriorityModels(priorityIndex, selectedModel = '') {
+  const providerSelect = document.querySelector(`.priority-provider[data-priority="${priorityIndex}"]`);
+  const modelSelect = document.querySelector(`.priority-model-select[data-priority="${priorityIndex}"]`);
+  const customInput = document.querySelector(`.priority-model-custom[data-priority="${priorityIndex}"]`);
+  const info = PROVIDERS_INFO[providerSelect.value];
+  modelSelect.innerHTML = '';
+  customInput.value = '';
+  if (!info) {
+    modelSelect.disabled = true;
+    customInput.style.display = 'none';
+    return;
   }
-  refreshPriorityLabels();
+
+  modelSelect.disabled = false;
+  info.known_models.forEach(model => {
+    const option = document.createElement('option');
+    option.value = model;
+    option.textContent = model;
+    modelSelect.appendChild(option);
+  });
+  const customOption = document.createElement('option');
+  customOption.value = '__custom__';
+  customOption.textContent = 'سایر (وارد کردن دستی)...';
+  modelSelect.appendChild(customOption);
+
+  const wanted = selectedModel || info.default_model;
+  if (info.known_models.includes(wanted)) {
+    modelSelect.value = wanted;
+    customInput.style.display = 'none';
+  } else {
+    modelSelect.value = '__custom__';
+    customInput.value = wanted;
+    customInput.style.display = 'block';
+  }
 }
 
-function refreshPriorityLabels() {
-  document.querySelectorAll('.model-priority').forEach(prioritySelect => {
-    [...prioritySelect.options].forEach(option => {
-      if (!option.value || !PROVIDERS_INFO[option.value]) return;
-      const info = PROVIDERS_INFO[option.value];
-      let model = info.current_model;
-      const modelSelect = document.querySelector(`.provider-model-select[data-provider="${option.value}"]`);
-      if (modelSelect) {
-        model = modelSelect.value === '__custom__'
-          ? document.querySelector(`.provider-model-custom[data-provider="${option.value}"]`).value.trim()
-          : modelSelect.value;
-      }
-      option.textContent = `${info.label} — ${model || 'بدون مدل'}`;
+function initPrioritySelectors() {
+  document.querySelectorAll('.priority-provider').forEach(providerSelect => {
+    const priorityIndex = Number(providerSelect.dataset.priority);
+    const initial = INITIAL_MODEL_PRIORITY[priorityIndex] || {};
+    if (initial.provider) providerSelect.value = initial.provider;
+    populatePriorityModels(priorityIndex, initial.model || '');
+
+    const modelSelect = document.querySelector(`.priority-model-select[data-priority="${priorityIndex}"]`);
+    const customInput = document.querySelector(`.priority-model-custom[data-priority="${priorityIndex}"]`);
+    providerSelect.addEventListener('change', () => {
+      populatePriorityModels(priorityIndex);
+      checkSettingsChanged();
     });
+    modelSelect.addEventListener('change', () => {
+      customInput.style.display = modelSelect.value === '__custom__' ? 'block' : 'none';
+      if (modelSelect.value !== '__custom__') customInput.value = '';
+      checkSettingsChanged();
+    });
+    customInput.addEventListener('input', checkSettingsChanged);
   });
 }
 
-initProviderModelSelectors();
-
-function getModelValue(pid) {
-  const select = document.querySelector(`.provider-model-select[data-provider="${pid}"]`);
+function getPriorityModel(priorityIndex) {
+  const select = document.querySelector(`.priority-model-select[data-priority="${priorityIndex}"]`);
+  if (!select || select.disabled) return '';
   if (select.value === '__custom__') {
-    return document.querySelector(`.provider-model-custom[data-provider="${pid}"]`).value.trim();
+    return document.querySelector(`.priority-model-custom[data-priority="${priorityIndex}"]`).value.trim();
   }
   return select.value;
 }
 
 function serializeSettingsForm() {
+  const modelPriority = [];
+  document.querySelectorAll('.priority-provider').forEach(providerSelect => {
+    const priorityIndex = Number(providerSelect.dataset.priority);
+    if (providerSelect.value) {
+      modelPriority.push({
+        provider: providerSelect.value,
+        model: getPriorityModel(priorityIndex),
+      });
+    }
+  });
+
   const providers = {};
-  for (const pid of Object.keys(PROVIDERS_INFO)) {
+  for (const [pid, info] of Object.entries(PROVIDERS_INFO)) {
+    const selected = modelPriority.find(item => item.provider === pid);
     providers[pid] = {
       api_key: document.querySelector(`.provider-api-key[data-provider="${pid}"]`).value,
-      model: getModelValue(pid),
+      model: selected ? selected.model : info.default_model,
     };
   }
-  const providerPriority = [...document.querySelectorAll('.model-priority')]
-    .map(el => el.value)
-    .filter(Boolean);
   const settings = {
-    provider_priority: providerPriority,
+    model_priority: modelPriority,
+    provider_priority: modelPriority.map(item => item.provider),
     providers,
     batch_size: document.getElementById('batchSize').value,
     parallel_workers: document.getElementById('parallelWorkers').value,
     request_timeout_seconds: document.getElementById('requestTimeout').value,
     max_attempts_per_model: document.getElementById('maxAttempts').value,
     max_image_size_mb: document.getElementById('maxImageSizeMb').value,
+    gemini_media_resolution: document.getElementById('geminiMediaResolution').value,
+    max_output_tokens_per_image: document.getElementById('maxOutputTokensPerImage').value,
     caravan_names: document.getElementById('caravanNames').value
       .split(/\r?\n/)
       .map(v => v.trim())
@@ -302,6 +339,8 @@ function serializeSettingsForm() {
   return settings;
 }
 
+initPrioritySelectors();
+
 let initialSettingsSnapshot = JSON.stringify(serializeSettingsForm());
 
 function checkSettingsChanged() {
@@ -309,7 +348,7 @@ function checkSettingsChanged() {
   document.getElementById('saveSettingsBtn').disabled = !changed;
 }
 
-document.querySelectorAll('.model-priority, .provider-api-key, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #caravanNames, #excelPath{% if user.role == "admin" %}, #mainPrompt{% endif %}')
+document.querySelectorAll('.priority-provider, .priority-model-select, .priority-model-custom, .provider-api-key, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #geminiMediaResolution, #maxOutputTokensPerImage, #caravanNames, #excelPath{% if user.role == "admin" %}, #mainPrompt{% endif %}')
   .forEach(el => el.addEventListener('input', checkSettingsChanged));
 
 document.getElementById('saveSettingsBtn').onclick = async () => {
