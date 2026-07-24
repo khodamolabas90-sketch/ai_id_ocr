@@ -4,6 +4,8 @@
 چون این دیالوگ‌ها روی همان سیستم کاربر (به‌صورت محلی) باز می‌شوند، هیچ داده‌ای
 به بیرون ارسال نمی‌شود.
 """
+import os
+import sys
 import threading
 
 _dialog_lock = threading.Lock()
@@ -42,3 +44,15 @@ def choose_excel_save_path(initial_dir: str = None, initial_file: str = "databas
         finally:
             root.destroy()
         return path or ""
+
+
+def open_with_default_app(path: str):
+    """فایل را روی ویندوز با برنامهٔ پیش‌فرض سیستم باز می‌کند."""
+    absolute_path = os.path.abspath(path)
+    if not os.path.isfile(absolute_path):
+        raise FileNotFoundError("فایل تصویر پیدا نشد.")
+    if sys.platform != "win32":
+        raise RuntimeError(
+            "باز کردن مستقیم Photo Viewer فقط وقتی برنامه روی ویندوز اجرا شود در دسترس است."
+        )
+    os.startfile(os.path.normpath(absolute_path))
