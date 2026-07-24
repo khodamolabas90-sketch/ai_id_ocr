@@ -32,7 +32,8 @@ def _as_text(content) -> str:
 
 
 def add_event(direction: str, provider: str, model: str, content, *,
-              request_kind: str = "ocr", status: str = "ok") -> dict:
+              request_kind: str = "ocr", status: str = "ok",
+              usage: dict = None) -> dict:
     """یک درخواست یا پاسخ را به‌صورت thread-safe ثبت می‌کند."""
     if direction not in ("request", "response"):
         raise ValueError("direction باید request یا response باشد")
@@ -47,6 +48,7 @@ def add_event(direction: str, provider: str, model: str, content, *,
         "request_kind": request_kind,
         "status": status,
         "content": _as_text(content),
+        "usage": dict(usage or {}),
     }
     with _LOCK:
         event["id"] = _NEXT_ID
@@ -62,9 +64,15 @@ def log_request(provider: str, model: str, content, *, request_kind: str = "ocr"
 
 
 def log_response(provider: str, model: str, content, *, request_kind: str = "ocr",
-                 status: str = "ok"):
+                 status: str = "ok", usage: dict = None):
     return add_event(
-        "response", provider, model, content, request_kind=request_kind, status=status
+        "response",
+        provider,
+        model,
+        content,
+        request_kind=request_kind,
+        status=status,
+        usage=usage,
     )
 
 
