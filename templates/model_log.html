@@ -12,7 +12,7 @@
   <div class="log-header">
     <div>
       <h1>لاگ درخواست‌ها و پاسخ‌های مدل</h1>
-      <p class="hint">آبی = Request، سبز = Response موفق، قرمز = Response خطادار. دادهٔ base64 عکس‌ها با مشخصات فایل جایگزین شده است.</p>
+      <p class="hint">آبی = Request، سبز = Response موفق، قرمز = Response خطادار. توکن ورودی/خروجی/کش/Thinking هر پاسخ، هرجا API اعلام کند، نمایش داده می‌شود.</p>
     </div>
     <div>
       <button type="button" class="secondary" id="pauseBtn">توقف بروزرسانی</button>
@@ -41,6 +41,25 @@ function appendEvent(event) {
   const body = document.createElement('pre');
   body.textContent = event.content;
   card.appendChild(header);
+  const usage = event.usage || {};
+  const usageItems = [
+    ['ورودی', usage.input_tokens],
+    ['خروجی', usage.output_tokens],
+    ['کش‌خوانی', usage.cache_tokens],
+    ['کش‌نویسی', usage.cache_write_tokens],
+    ['Thinking', usage.thinking_tokens],
+    ['کل', usage.total_tokens],
+  ].filter(([, value]) => value !== undefined && value !== null);
+  if (usageItems.length) {
+    const usageBar = document.createElement('div');
+    usageBar.className = 'token-usage';
+    usageItems.forEach(([label, value]) => {
+      const badge = document.createElement('span');
+      badge.textContent = `${label}: ${Number(value || 0).toLocaleString('fa-IR')}`;
+      usageBar.appendChild(badge);
+    });
+    card.appendChild(usageBar);
+  }
   card.appendChild(body);
   wrap.appendChild(card);
   lastId = Math.max(lastId, event.id);
