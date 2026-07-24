@@ -3,10 +3,8 @@
 و مدیریت پردازش OCR را ارائه می‌دهد.
 """
 import concurrent.futures
-import io
 import os
 import sys
-import tempfile
 import threading
 import uuid
 import webbrowser
@@ -18,7 +16,6 @@ from flask import (
     redirect,
     render_template,
     request,
-    send_file,
     session,
     url_for,
 )
@@ -34,7 +31,7 @@ import model_exchange_log
 import native_dialogs
 import network_info
 import users
-from llm_providers.common import OperationCancelled
+from llm_providers.common import CreditExhausted, OperationCancelled
 
 logger = applog.setup_logging(config.BASE_DIR)
 
@@ -99,10 +96,6 @@ def list_images(folder_path: str):
         if os.path.isfile(path) and image_preprocessor.is_supported_image_path(path):
             files.append(path)
     return files
-
-
-def chunk_list(items, size):
-    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +254,8 @@ def index():
 @auth.role_required("admin", "config")
 def save_settings():
     data = request.get_json(force=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "ساختار تنظیمات معتبر نیست."}), 400
     current = config.load_settings()
     try:
         batch_size = int(data.get("batch_size", 8))
@@ -268,6 +263,9 @@ def save_settings():
         timeout_seconds = float(data.get("request_timeout_seconds", 120))
         max_image_size_mb = float(data.get("max_image_size_mb", 1.5))
         max_attempts = int(data.get("max_attempts_per_model", 4))
+        max_output_tokens_per_image = int(
+            data.get("max_output_tokens_per_image", 512)
+        )
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "یکی از مقادیر عددی تنظیمات نامعتبر است."}), 400
 
@@ -281,42 +279,111 @@ def save_settings():
         return jsonify({"ok": False, "error": "حداکثر حجم عکس باید بین ۰٫۰۵ تا ۲۰ مگابایت باشد."}), 400
     if not 1 <= max_attempts <= 10:
         return jsonify({"ok": False, "error": "حداکثر تلاش هر مدل باید بین ۱ تا ۱۰ باشد."}), 400
+    if not 256 <= max_output_tokens_per_image <= 2048:
+        return jsonify({
+            "ok": False,
+            "error": "سقف توکن خروجی هر عکس باید بین ۲۵۶ تا ۲۰۴۸ باشد.",
+        }), 400
 
-    priorities = [
-        str(provider_id).strip()
-        for provider_id in (data.get("provider_priority") or [])
-        if str(provider_id).strip()
-    ]
-    if len(priorities) > 3:
+    submitted_providers = data.get("providers") or {}
+    if not isinstance(submitted_providers, dict):
+        return jsonify({
+            "ok": False,
+            "error": "ساختار تنظیمات پرووایدرها معتبر نیست.",
+        }), 400
+    raw_model_priority = data.get("model_priority")
+    if not isinstance(raw_model_priority, list):
+        # سازگاری با کلاینت نسخهٔ قبلی
+        raw_model_priority = [
+            {
+                "provider": provider_id,
+                "model": (submitted_providers.get(provider_id) or {}).get(
+                    "model",
+                    current.get("providers", {}).get(provider_id, {}).get(
+                        "model", ""
+                    ),
+                ),
+            }
+            for provider_id in (data.get("provider_priority") or [])
+        ]
+
+    model_priority = []
+    for item in raw_model_priority:
+        if not isinstance(item, dict):
+            return jsonify({
+                "ok": False,
+                "error": "ساختار یکی از اولویت‌های مدل معتبر نیست.",
+            }), 400
+        provider_id = str(
+            item.get("provider", item.get("provider_id", ""))
+        ).strip()
+        model = str(item.get("model", "")).strip()
+        if not provider_id:
+            continue
+        model_priority.append({"provider": provider_id, "model": model})
+
+    if len(model_priority) > 3:
         return jsonify({"ok": False, "error": "حداکثر سه مدل قابل اولویت‌بندی است."}), 400
-    if not priorities:
+    if not model_priority:
         return jsonify({"ok": False, "error": "حداقل یک مدل را در اولویت‌ها انتخاب کنید."}), 400
-    if len(priorities) != len(set(priorities)):
-        return jsonify({"ok": False, "error": "اولویت‌های مدل نباید تکراری باشند."}), 400
-    if any(provider_id not in llm_providers.PROVIDERS for provider_id in priorities):
+    if any(not item["model"] for item in model_priority):
+        return jsonify({"ok": False, "error": "برای هر اولویت باید یک مدل انتخاب شود."}), 400
+    identities = [
+        (item["provider"], item["model"].casefold()) for item in model_priority
+    ]
+    if len(identities) != len(set(identities)):
+        return jsonify({
+            "ok": False,
+            "error": "یک جفت سرویس/مدل نباید در دو اولویت تکرار شود.",
+        }), 400
+    if any(
+        item["provider"] not in llm_providers.PROVIDERS
+        for item in model_priority
+    ):
         return jsonify({"ok": False, "error": "یکی از پرووایدرهای انتخابی معتبر نیست."}), 400
 
     provider_updates = {}
-    submitted_providers = data.get("providers") or {}
     for provider_id in llm_providers.PROVIDERS:
         submitted = submitted_providers.get(provider_id, {})
+        if not isinstance(submitted, dict):
+            return jsonify({
+                "ok": False,
+                "error": f"تنظیمات پرووایدر «{provider_id}» معتبر نیست.",
+            }), 400
+        first_selected_model = next(
+            (
+                item["model"] for item in model_priority
+                if item["provider"] == provider_id
+            ),
+            current.get("providers", {}).get(provider_id, {}).get("model", ""),
+        )
         provider_updates[provider_id] = {
             "api_key": str(submitted.get(
                 "api_key",
                 current.get("providers", {}).get(provider_id, {}).get("api_key", ""),
             )).strip(),
-            "model": str(submitted.get(
-                "model",
-                current.get("providers", {}).get(provider_id, {}).get("model", ""),
-            )).strip(),
+            "model": str(first_selected_model).strip(),
         }
+
+    media_resolution = str(
+        data.get(
+            "gemini_media_resolution",
+            current.get("gemini_media_resolution", "medium"),
+        )
+    ).strip().lower()
+    if media_resolution not in {"low", "medium", "high"}:
+        return jsonify({
+            "ok": False,
+            "error": "رزولوشن Gemini باید low، medium یا high باشد.",
+        }), 400
 
     caravan_names = llm_providers.common.clean_caravan_names(
         data.get("caravan_names", current.get("caravan_names", []))
     )
     update = {
-        "llm_provider": priorities[0],
-        "provider_priority": priorities,
+        "llm_provider": model_priority[0]["provider"],
+        "provider_priority": [item["provider"] for item in model_priority],
+        "model_priority": model_priority,
         "providers": provider_updates,
         "batch_size": batch_size,
         "parallel_workers": parallel_workers,
@@ -324,6 +391,8 @@ def save_settings():
         "max_image_size_mb": max_image_size_mb,
         "max_attempts_per_model": max_attempts,
         "max_retries": max_attempts,
+        "gemini_media_resolution": media_resolution,
+        "max_output_tokens_per_image": max_output_tokens_per_image,
         "caravan_names": caravan_names,
         "excel_path": data.get("excel_path") or current["excel_path"],
     }
@@ -379,7 +448,36 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
     job = JOBS[job_id]
     job_lock = threading.Lock()
     executor = None
+    future_to_batch = {}
     cancel_event = JOB_CANCEL_EVENTS.setdefault(job_id, threading.Event())
+    fatal_credit = {"error": None}
+    fatal_credit_lock = threading.Lock()
+
+    def _credit_error():
+        with fatal_credit_lock:
+            return fatal_credit["error"]
+
+    def _remember_credit_error(exc):
+        with fatal_credit_lock:
+            if fatal_credit["error"] is None:
+                fatal_credit["error"] = exc
+        cancel_event.set()
+
+    def _future_finished(future):
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if isinstance(exc, CreditExhausted):
+            # callback در ترد executor اجرا می‌شود و منتظر حلقهٔ اصلی نمی‌ماند.
+            _remember_credit_error(exc)
+
+    def _raise_if_stopped(message):
+        credit_error = _credit_error()
+        if credit_error is not None:
+            raise credit_error
+        if job.get("cancel") or cancel_event.is_set():
+            raise OperationCancelled(message)
+
     try:
         all_paths = list_images(folder_path)
         duplicate_decisions = duplicate_decisions or {}
@@ -413,128 +511,179 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
         )
         job["log"].append(f"اعتبار کلیدها و مدل‌ها تأیید شد: {chain_label}")
 
-        with tempfile.TemporaryDirectory(prefix="ai_id_ocr_") as temp_dir:
-            prepared_images = []
-            preparation_error_records = []
-            for sequence, source_path in enumerate(image_paths):
-                if cancel_event.is_set():
-                    raise OperationCancelled("پردازش هنگام آماده‌سازی عکس‌ها متوقف شد.")
-                try:
-                    prepared = image_preprocessor.prepare_image(
-                        source_path, temp_dir, max_image_bytes, sequence=sequence
-                    )
-                    prepared_images.append(prepared)
-                    reduction = (
-                        100 - (prepared.upload_size / prepared.original_size * 100)
-                        if prepared.original_size else 0
-                    )
-                    job["log"].append(
-                        f"JPEG آماده شد: {prepared.original_filename} — "
-                        f"{prepared.upload_size / 1024:.0f} KB "
-                        f"({prepared.width}×{prepared.height}، کاهش {max(0, reduction):.0f}٪)"
-                    )
-                except Exception as exc:
-                    logger.error(f"آماده‌سازی تصویر «{source_path}» ناموفق بود: {exc}")
-                    meta = image_metadata.extract_metadata(source_path)
-                    fields = llm_providers.common.build_error_records(
-                        [os.path.basename(source_path)],
-                        notes=str(exc),
-                        ocr_status="خطا در آماده‌سازی تصویر",
-                    )[os.path.basename(source_path)]
-                    preparation_error_records.append({
-                        **meta,
-                        **fields,
-                        "source_path": os.path.abspath(source_path),
-                    })
-                    with job_lock:
-                        job["processed"] += 1
-                        job["failed"] += 1
-                        job["current_file"] = meta["filename"]
+        compressed_root = os.path.join(
+            os.path.abspath(folder_path), "_ai_id_ocr_jpeg"
+        )
+        compressed_dir = os.path.join(
+            compressed_root,
+            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{job_id[:8]}",
+        )
+        os.makedirs(compressed_dir, exist_ok=False)
+        job["compressed_folder"] = compressed_dir
+        job["log"].append(
+            f"نسخه‌های فشرده‌شده روی دیسک ذخیره می‌شوند: {compressed_dir}"
+        )
 
-            if preparation_error_records:
-                excel_manager.append_records(excel_path, preparation_error_records)
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=parallel_workers
+        )
+        JOB_EXECUTORS[job_id] = executor
+
+        def submit_batch(batch):
+            _raise_if_stopped("پردازش پیش از ارسال دسته متوقف شد.")
+            immutable_batch = tuple(batch)
+            future = executor.submit(
+                llm_providers.run_ocr_batch_with_fallback,
+                settings,
+                immutable_batch,
+                cancel_event=cancel_event,
+            )
+            future_to_batch[future] = immutable_batch
+            future.add_done_callback(_future_finished)
+            job["log"].append(
+                f"↥ دستهٔ {len(immutable_batch)} عکسی بلافاصله وارد صف OCR شد."
+            )
+
+        def consume_future(future, batch):
+            try:
+                ocr_results = future.result()
+            except concurrent.futures.CancelledError:
+                return
+            except CreditExhausted as exc:
+                _remember_credit_error(exc)
+                raise
+            except OperationCancelled:
+                _raise_if_stopped("پردازش دسته متوقف شد.")
+                raise
+            except llm_providers.AllProvidersFailed as exc:
+                logger.error(str(exc))
+                ocr_results = llm_providers.common.build_error_records(
+                    batch,
+                    notes=str(exc),
+                    raw_response=exc.raw_response,
+                )
                 job["log"].append(
-                    f"{len(preparation_error_records)} تصویر به‌دلیل خطای تبدیل ثبت نشد."
+                    "⛔ همهٔ مدل‌های اولویت‌بندی‌شده برای یک دسته ناموفق بودند."
+                )
+            except Exception as exc:
+                logger.error(
+                    f"پردازش یک دسته با خطای پیش‌بینی‌نشده مواجه شد: {exc}"
+                )
+                ocr_results = llm_providers.common.build_error_records(
+                    batch,
+                    notes=str(exc),
+                    raw_response=getattr(exc, "raw_response", "") or str(exc),
                 )
 
-            batches = chunk_list(prepared_images, batch_size)
-            if batches:
-                executor = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=parallel_workers
-                )
-                JOB_EXECUTORS[job_id] = executor
-                future_to_batch = {
-                    executor.submit(
-                        llm_providers.run_ocr_batch_with_fallback,
-                        settings,
-                        batch,
-                        cancel_event=cancel_event,
-                    ): batch
-                    for batch in batches
-                }
+            records = []
+            for prepared in batch:
+                meta = image_metadata.extract_metadata(prepared.source_path)
+                fields = ocr_results.get(prepared.image_id)
+                if not fields:
+                    fields = llm_providers.common.build_error_records(
+                        [prepared],
+                        notes="برای شناسهٔ یکتای این تصویر نتیجه‌ای دریافت نشد.",
+                    )[prepared.image_id]
+                records.append({
+                    **meta,
+                    **fields,
+                    "source_path": prepared.source_path,
+                })
+                with job_lock:
+                    job["processed"] += 1
+                    if fields.get("ocr_status") != "موفق":
+                        job["failed"] += 1
+                    job["current_file"] = meta["filename"]
 
-                for future in concurrent.futures.as_completed(future_to_batch):
-                    if job.get("cancel") or cancel_event.is_set():
-                        break
-                    batch = future_to_batch[future]
-                    try:
-                        ocr_results = future.result()
-                    except concurrent.futures.CancelledError:
-                        continue
-                    except OperationCancelled:
-                        continue
-                    except llm_providers.AllProvidersFailed as exc:
-                        logger.error(str(exc))
-                        ocr_results = llm_providers.common.build_error_records(
-                            batch,
-                            notes=str(exc),
-                            raw_response=exc.raw_response,
-                        )
-                        job["log"].append(
-                            "⛔ همهٔ مدل‌های اولویت‌بندی‌شده برای یک دسته ناموفق بودند."
-                        )
-                    except Exception as exc:
-                        logger.error(f"پردازش یک دسته با خطای پیش‌بینی‌نشده مواجه شد: {exc}")
-                        ocr_results = llm_providers.common.build_error_records(
-                            batch,
-                            notes=str(exc),
-                            raw_response=getattr(exc, "raw_response", "") or str(exc),
-                        )
+            excel_manager.append_records(excel_path, records)
+            job["log"].append(
+                f"{len(records)} عکس پردازش شد "
+                f"(مجموع: {job['processed']} از {job['total']})"
+            )
 
-                    records = []
-                    for prepared in batch:
-                        meta = image_metadata.extract_metadata(prepared.source_path)
-                        fields = ocr_results.get(prepared.image_id)
-                        if not fields:
-                            fields = llm_providers.common.build_error_records(
-                                [prepared],
-                                notes="برای شناسهٔ یکتای این تصویر نتیجه‌ای دریافت نشد.",
-                            )[prepared.image_id]
-                        record = {
-                            **meta,
-                            **fields,
-                            "source_path": prepared.source_path,
-                        }
-                        records.append(record)
-                        with job_lock:
-                            job["processed"] += 1
-                            if fields.get("ocr_status") != "موفق":
-                                job["failed"] += 1
-                            job["current_file"] = meta["filename"]
-
-                    excel_manager.append_records(excel_path, records)
-                    job["log"].append(
-                        f"{len(records)} عکس پردازش شد "
-                        f"(مجموع: {job['processed']} از {job['total']})"
+        def drain_completed(block=False, drain_all=False):
+            while future_to_batch:
+                _raise_if_stopped("پردازش هنگام انتظار پاسخ مدل متوقف شد.")
+                if block:
+                    done, _pending = concurrent.futures.wait(
+                        tuple(future_to_batch),
+                        timeout=0.5,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
                     )
+                    if not done:
+                        continue
+                else:
+                    done = {
+                        future for future in future_to_batch if future.done()
+                    }
+                    if not done:
+                        return
+                for future in done:
+                    batch = future_to_batch.pop(future)
+                    consume_future(future, batch)
+                if not drain_all:
+                    return
 
-            if job.get("cancel") or cancel_event.is_set():
-                if executor:
-                    executor.shutdown(wait=False, cancel_futures=True)
-                job["log"].append("پردازش طبق درخواست کاربر متوقف شد.")
-                logger.info("پردازش توسط کاربر متوقف شد.")
-            elif executor:
-                executor.shutdown(wait=True)
+        pending_batch = []
+        preparation_errors = 0
+        for sequence, source_path in enumerate(image_paths):
+            _raise_if_stopped("پردازش هنگام آماده‌سازی عکس‌ها متوقف شد.")
+            try:
+                prepared = image_preprocessor.prepare_image(
+                    source_path,
+                    compressed_dir,
+                    max_image_bytes,
+                    sequence=sequence,
+                )
+                pending_batch.append(prepared)
+                reduction = (
+                    100 - (prepared.upload_size / prepared.original_size * 100)
+                    if prepared.original_size else 0
+                )
+                job["log"].append(
+                    f"JPEG روی دیسک آماده شد: {prepared.original_filename} — "
+                    f"{prepared.upload_size / 1024:.0f} KB "
+                    f"({prepared.width}×{prepared.height}، کاهش {max(0, reduction):.0f}٪)"
+                )
+                if len(pending_batch) >= batch_size:
+                    submit_batch(pending_batch)
+                    pending_batch = []
+            except (CreditExhausted, OperationCancelled):
+                raise
+            except Exception as exc:
+                logger.error(f"آماده‌سازی تصویر «{source_path}» ناموفق بود: {exc}")
+                meta = image_metadata.extract_metadata(source_path)
+                fields = llm_providers.common.build_error_records(
+                    [os.path.basename(source_path)],
+                    notes=str(exc),
+                    ocr_status="خطا در آماده‌سازی تصویر",
+                )[os.path.basename(source_path)]
+                excel_manager.append_records(excel_path, [{
+                    **meta,
+                    **fields,
+                    "source_path": os.path.abspath(source_path),
+                }])
+                preparation_errors += 1
+                with job_lock:
+                    job["processed"] += 1
+                    job["failed"] += 1
+                    job["current_file"] = meta["filename"]
+
+            # پاسخ‌های سریع همان هنگام ادامهٔ فشرده‌سازی در Excel ثبت می‌شوند.
+            drain_completed(block=False)
+            # صف محدود می‌ماند تا در صورت خطای اعتبار، تعداد درخواست‌های
+            # ازقبل‌ارسال‌شده بیش از حد نشود.
+            if len(future_to_batch) >= parallel_workers * 2:
+                drain_completed(block=True)
+
+        if preparation_errors:
+            job["log"].append(
+                f"{preparation_errors} تصویر به‌دلیل خطای تبدیل ثبت نشد."
+            )
+        if pending_batch:
+            submit_batch(pending_batch)
+        drain_completed(block=True, drain_all=True)
+        executor.shutdown(wait=True)
 
         excel_manager.rebuild_summary_sheet(excel_path)
         job["finished"] = True
@@ -546,13 +695,31 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
             f"پردازش پایان یافت. مجموع: {job['processed']}/{job['total']}، "
             f"خطا: {job['failed']}"
         )
+    except CreditExhausted as exc:
+        cancel_event.set()
+        if executor:
+            executor.shutdown(wait=False, cancel_futures=True)
+        message = (
+            "اعتبار/موجودی API در حین پردازش تمام شد؛ همهٔ ارسال‌های جدید "
+            f"فوراً متوقف شدند. جزئیات سرویس: {exc}"
+        )
+        logger.error(message)
+        job["credit_exhausted"] = True
+        job["error"] = message
+        job["log"].append("⛔ " + message)
+        job["finished"] = True
+        excel_manager.rebuild_summary_sheet(settings.get("excel_path"))
     except OperationCancelled as exc:
         job["cancel"] = True
         job["log"].append(str(exc))
         job["finished"] = True
         if executor:
             executor.shutdown(wait=False, cancel_futures=True)
+        excel_manager.rebuild_summary_sheet(settings.get("excel_path"))
     except Exception as exc:
+        cancel_event.set()
+        if executor:
+            executor.shutdown(wait=False, cancel_futures=True)
         logger.error(f"اجرای پردازش با خطای غیرمنتظره متوقف شد: {exc}")
         job["error"] = str(exc)
         job["finished"] = True
@@ -800,6 +967,27 @@ def api_table_summary():
     return jsonify({"ok": True, **excel_manager.read_sheet_as_table(excel_path, excel_manager.SHEET_SUMMARY)})
 
 
+@app.route("/api/table/people/bulk-delete", methods=["POST"])
+@auth.role_required("admin", "config")
+def api_bulk_delete_people():
+    data = request.get_json(force=True) or {}
+    settings = config.load_settings()
+    ok, message, deleted_count = excel_manager.delete_person_records(
+        settings["excel_path"], data.get("record_ids")
+    )
+    if ok:
+        logger.warning(
+            f"{deleted_count} رکورد توسط کاربر "
+            f"«{auth.current_user()['username']}» به‌صورت دائمی حذف شد."
+        )
+    return jsonify({
+        "ok": ok,
+        "error": None if ok else message,
+        "message": message,
+        "deleted_count": deleted_count,
+    }), (200 if ok else 400)
+
+
 @app.route("/api/table/people/<record_id>", methods=["PATCH", "DELETE"])
 @auth.role_required("admin", "config")
 def api_modify_person(record_id):
@@ -830,7 +1018,7 @@ def api_modify_person(record_id):
     )
 
 
-@app.route("/api/table/people/<record_id>/image")
+@app.route("/api/table/people/<record_id>/open-image", methods=["POST"])
 @auth.role_required("admin", "config", "monitor")
 def api_person_image(record_id):
     settings = config.load_settings()
@@ -845,22 +1033,11 @@ def api_person_image(record_id):
             "error": "فایل تصویر پیدا نشد؛ ممکن است جابه‌جا یا حذف شده باشد.",
         }), 404
     try:
-        max_bytes = max(
-            1_000_000,
-            int(float(settings.get("max_image_size_mb", 1.5)) * 1024 * 1024),
-        )
-        jpeg_data, _width, _height, _quality = (
-            image_preprocessor.convert_to_jpeg_bytes(path, max_bytes)
-        )
-        download_name = os.path.splitext(os.path.basename(path))[0] + ".jpg"
-        response = send_file(
-            io.BytesIO(jpeg_data),
-            mimetype="image/jpeg",
-            as_attachment=False,
-            download_name=download_name,
-        )
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        native_dialogs.open_with_default_app(path)
+        return jsonify({
+            "ok": True,
+            "message": "تصویر با برنامهٔ پیش‌فرض ویندوز باز شد.",
+        })
     except Exception as exc:
         logger.error(f"باز کردن تصویر رکورد «{record_id}» ناموفق بود: {exc}")
         return jsonify({"ok": False, "error": str(exc)}), 500
