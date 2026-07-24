@@ -35,6 +35,31 @@ def _message_dump(message) -> str:
     return str(message)
 
 
+def _usage(message) -> dict:
+    usage = getattr(message, "usage", None)
+    if usage is None:
+        return {}
+    cache_read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+    cache_write = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+    output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "total_tokens": input_tokens + output_tokens + cache_read + cache_write,
+    }
+
+
+def _output_limit(image_count: int, runtime_options: dict) -> int:
+    try:
+        per_image = int(runtime_options.get("max_output_tokens_per_image", 512))
+    except (TypeError, ValueError):
+        per_image = 512
+    return min(8192, max(512, min(2048, max(256, per_image)) * image_count))
+
+
 def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
     client = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds)
     content = [
@@ -66,13 +91,17 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
         )
         raw = _message_dump(message)
     except Exception as exc:
-        safe_error = common.redact_secret(exc, api_key)
+        safe_exception = common.provider_exception(exc, api_key)
         model_exchange_log.log_response(
-            PROVIDER_ID, model, safe_error, request_kind="preflight", status="error"
+            PROVIDER_ID,
+            model,
+            str(safe_exception),
+            request_kind="preflight",
+            status="error",
         )
-        raise RuntimeError(safe_error) from exc
+        raise safe_exception from exc
     model_exchange_log.log_response(
-        PROVIDER_ID, model, raw, request_kind="preflight"
+        PROVIDER_ID, model, raw, request_kind="preflight", usage=_usage(message)
     )
     if not message.content:
         raise RuntimeError("مدل در آزمون پیش‌پرواز هیچ پاسخی برنگرداند.")
@@ -81,7 +110,9 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
 
 def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
               timeout_seconds: float = 120, cancel_event=None,
-              system_prompt: str = "", caravan_names=None) -> dict:
+              system_prompt: str = "", caravan_names=None,
+              runtime_options=None) -> dict:
+    runtime_options = runtime_options or {}
     client = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds)
 
     content = [{"type": "text", "text": system_prompt or common.DEFAULT_SYSTEM_PROMPT}]
@@ -112,15 +143,17 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
         try:
             message = client.messages.create(
                 model=model,
-                max_tokens=4096,
+                max_tokens=_output_limit(len(images), runtime_options),
                 tools=_TOOLS,
                 tool_choice={"type": "tool", "name": _TOOL_NAME},
                 messages=[{"role": "user", "content": content}],
             )
         except Exception as exc:
-            safe_error = common.redact_secret(exc, api_key)
-            model_exchange_log.log_response(PROVIDER_ID, model, safe_error, status="error")
-            raise RuntimeError(safe_error) from exc
+            safe_exception = common.provider_exception(exc, api_key)
+            model_exchange_log.log_response(
+                PROVIDER_ID, model, str(safe_exception), status="error"
+            )
+            raise safe_exception from exc
 
         elapsed = time.monotonic() - started
         raw_dump = _message_dump(message)
@@ -130,6 +163,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                     PROVIDER_ID,
                     model,
                     json.dumps(block.input, ensure_ascii=False, indent=2),
+                    usage=_usage(message),
                 )
                 speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
                 logger.info(
@@ -144,7 +178,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 )
 
         model_exchange_log.log_response(
-            PROVIDER_ID, model, raw_dump, status="error"
+            PROVIDER_ID, model, raw_dump, status="error", usage=_usage(message)
         )
         raise common.ModelResponseError(
             "مدل خروجی ساختاریافتهٔ مورد انتظار را برنگرداند",
