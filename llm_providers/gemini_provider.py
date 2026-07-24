@@ -23,7 +23,6 @@ KNOWN_MODELS = [
 ]
 
 logger = common.logger
-_GEMINI_SCHEMA = common.strip_unsupported_schema_keys(common.RESPONSE_SCHEMA)
 
 
 def _url(api_key: str, model: str) -> str:
@@ -65,7 +64,11 @@ def _generation_config(model: str, image_count: int, runtime_options: dict) -> d
         "maxOutputTokens": max_output_tokens,
         "mediaResolution": f"MEDIA_RESOLUTION_{resolution.upper()}",
         "responseMimeType": "application/json",
-        "responseSchema": _GEMINI_SCHEMA,
+        "responseSchema": common.strip_unsupported_schema_keys(
+            common.build_response_schema(
+                runtime_options.get("active_extraction_fields")
+            )
+        ),
     }
     thinking = _thinking_config(model)
     if thinking:
@@ -263,7 +266,11 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 f"خروجی مدل JSON معتبر نبود: {exc}", raw_response=raw_text
             ) from exc
         return common.map_results_to_images(
-            parsed, images, caravan_names=caravan_names, raw_response=raw_text
+            parsed,
+            images,
+            caravan_names=caravan_names,
+            raw_response=raw_text,
+            active_fields=runtime_options.get("active_extraction_fields"),
         )
 
     return common.retry_call(

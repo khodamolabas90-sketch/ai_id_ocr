@@ -15,6 +15,7 @@ import image_preprocessor
 import llm_providers
 import model_exchange_log
 import native_dialogs
+import ocr_fields
 from llm_providers import common, gemini_provider
 
 
@@ -71,6 +72,58 @@ class CommonTests(unittest.TestCase):
         self.assertIn("IMAGE_ID", prompt)
         self.assertIn("handwritten Persian mobile", prompt)
 
+    def test_disabled_fields_are_absent_from_prompt_and_schema(self):
+        active = ["first_name", "mobile_number"]
+        prompt = common.build_system_prompt(
+            "",
+            ["کاروان الف"],
+            active_fields=active,
+        )
+        self.assertIn("first_name", prompt)
+        self.assertIn("mobile_number", prompt)
+        self.assertNotIn("last_name", prompt)
+        self.assertNotIn("group_name", prompt)
+        self.assertNotIn("کاروان الف", prompt)
+
+        schema = common.build_response_schema(active)
+        item = schema["properties"]["results"]["items"]
+        self.assertEqual(
+            list(item["properties"]),
+            ["image_id", "first_name", "mobile_number"],
+        )
+        self.assertEqual(
+            item["required"],
+            ["image_id", "first_name", "mobile_number"],
+        )
+
+    def test_disabled_fields_are_marked_without_reading_model_values(self):
+        raw = valid_raw("img_1")
+        record = common.postprocess_record(
+            raw,
+            caravan_names=["کاروان الف"],
+            active_fields=["first_name", "mobile_number"],
+        )
+        self.assertEqual(record["first_name"], "علی")
+        self.assertEqual(record["mobile_number"], "09121234567")
+        self.assertEqual(record["last_name"], ocr_fields.DISABLED_VALUE)
+        self.assertEqual(record["group_name"], ocr_fields.DISABLED_VALUE)
+        self.assertEqual(
+            record["confidence_percent"],
+            ocr_fields.DISABLED_VALUE,
+        )
+        self.assertEqual(record["notes"], ocr_fields.DISABLED_VALUE)
+
+        errors = common.build_error_records(
+            [fake_image("img_1")],
+            notes="failed",
+            active_fields=["first_name"],
+        )
+        self.assertEqual(errors["img_1"]["first_name"], common.ERROR_VALUE)
+        self.assertEqual(
+            errors["img_1"]["last_name"],
+            ocr_fields.DISABLED_VALUE,
+        )
+
     def test_api_keys_are_redacted_from_errors(self):
         secret = "sk-super-secret"
         redacted = common.redact_secret(
@@ -78,6 +131,18 @@ class CommonTests(unittest.TestCase):
         )
         self.assertNotIn(secret, redacted)
         self.assertIn("[API_KEY_REDACTED]", redacted)
+
+    def test_active_field_validation_rejects_empty_or_unknown_values(self):
+        self.assertEqual(
+            ocr_fields.validate_active_fields(
+                ["mobile_number", "first_name"]
+            ),
+            ["first_name", "mobile_number"],
+        )
+        with self.assertRaises(ValueError):
+            ocr_fields.validate_active_fields([])
+        with self.assertRaises(ValueError):
+            ocr_fields.validate_active_fields(["unknown_field"])
 
     def test_results_are_mapped_by_id_not_order(self):
         first = fake_image("img_a")
@@ -273,6 +338,35 @@ class ExcelManagerTests(unittest.TestCase):
             )
             self.assertEqual(after["rows"], before)
 
+    def test_disabled_confidence_does_not_block_inline_row_edit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            excel_path = os.path.join(folder, "db.xlsx")
+            image_path = os.path.join(folder, "person.jpg")
+            Image.new("RGB", (20, 20), "white").save(image_path)
+            record = {
+                **common.postprocess_record(
+                    valid_raw("unused"),
+                    active_fields=["first_name"],
+                ),
+                "filename": os.path.basename(image_path),
+                "source_path": image_path,
+            }
+            excel_manager.append_records(excel_path, [record])
+            table = excel_manager.read_sheet_as_table(
+                excel_path, excel_manager.SHEET_PEOPLE
+            )
+            ok, message = excel_manager.update_person_record(
+                excel_path,
+                table["row_ids"][0],
+                {
+                    excel_manager.HEADER_FIRST_NAME: "حسن",
+                    excel_manager.HEADER_CONFIDENCE: (
+                        ocr_fields.DISABLED_VALUE
+                    ),
+                },
+            )
+            self.assertTrue(ok, message)
+
 
 class ProviderFallbackTests(unittest.TestCase):
     def settings(self):
@@ -314,6 +408,22 @@ class ProviderFallbackTests(unittest.TestCase):
             result = llm_providers.validate_configuration(settings, timeout_seconds=5)
         self.assertFalse(result["ok"])
         self.assertIn("سهمیه", result["error"])
+
+    def test_preflight_does_not_require_caravans_when_group_is_disabled(self):
+        settings = self.settings()
+        settings["active_extraction_fields"] = ["first_name"]
+        settings["caravan_names"] = []
+        gemini = llm_providers.PROVIDERS["gemini"]["module"]
+        openai = llm_providers.PROVIDERS["openai"]["module"]
+        with mock.patch.object(
+            gemini, "validate_credentials", return_value=True
+        ), mock.patch.object(
+            openai, "validate_credentials", return_value=True
+        ):
+            result = llm_providers.validate_configuration(
+                settings, timeout_seconds=5
+            )
+        self.assertTrue(result["ok"], result["error"])
 
     def test_same_provider_can_use_different_models_in_priorities(self):
         settings = self.settings()
@@ -374,6 +484,19 @@ class CostControlTests(unittest.TestCase):
         )
         self.assertEqual(flash["maxOutputTokens"], 4096)
         self.assertNotIn("temperature", flash)
+
+        limited = gemini_provider._generation_config(
+            "gemini-3.5-flash",
+            1,
+            {
+                "active_extraction_fields": ["first_name"],
+            },
+        )
+        item = limited["responseSchema"]["properties"]["results"]["items"]
+        self.assertEqual(
+            list(item["properties"]),
+            ["image_id", "first_name"],
+        )
 
         pro = gemini_provider._generation_config(
             "gemini-2.5-pro", 1, {}
@@ -621,19 +744,25 @@ class ConfigMigrationTests(unittest.TestCase):
                     [{"provider": "openai", "model": "gpt-4o"}],
                 )
                 self.assertEqual(settings["max_attempts_per_model"], 7)
+                self.assertEqual(
+                    settings["active_extraction_fields"],
+                    list(ocr_fields.DEFAULT_ACTIVE_FIELDS),
+                )
         finally:
             config.CONFIG_PATH = old_path
 
     def test_untouched_legacy_default_prompt_is_migrated_only_by_fingerprint(self):
         old_path = config.CONFIG_PATH
-        old_fingerprint = config._LEGACY_BUNDLED_PROMPT_SHA256
+        old_fingerprints = set(config._BUNDLED_PROMPT_SHA256)
         legacy_prompt = "legacy bundled prompt"
         try:
             with tempfile.TemporaryDirectory() as folder:
                 config.CONFIG_PATH = os.path.join(folder, "settings.json")
-                config._LEGACY_BUNDLED_PROMPT_SHA256 = (
-                    config.hashlib.sha256(legacy_prompt.encode("utf-8")).hexdigest()
-                )
+                config._BUNDLED_PROMPT_SHA256 = {
+                    config.hashlib.sha256(
+                        legacy_prompt.encode("utf-8")
+                    ).hexdigest()
+                }
                 with open(config.CONFIG_PATH, "w", encoding="utf-8") as output:
                     json.dump({"main_prompt": legacy_prompt}, output)
                 self.assertEqual(config.load_settings()["main_prompt"], "")
@@ -646,7 +775,7 @@ class ConfigMigrationTests(unittest.TestCase):
                 )
         finally:
             config.CONFIG_PATH = old_path
-            config._LEGACY_BUNDLED_PROMPT_SHA256 = old_fingerprint
+            config._BUNDLED_PROMPT_SHA256 = old_fingerprints
 
 
 if __name__ == "__main__":

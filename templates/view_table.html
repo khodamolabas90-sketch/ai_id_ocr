@@ -21,7 +21,7 @@
     <span id="rowCount" class="msg"></span>
   </div>
   {% if editable %}
-  <p class="hint">ردیف‌ها را با چک‌باکس انتخاب و دسته‌جمعی حذف کنید. حذف، دائمی و غیرقابل‌بازگشت است.</p>
+  <p class="hint">ردیف‌ها را با چک‌باکس انتخاب کنید؛ با نگه‌داشتن Shift و انتخاب ردیف دوم، تمام بازه انتخاب می‌شود. حذف، دائمی و غیرقابل‌بازگشت است.</p>
   {% endif %}
   <p id="tableMessage" class="error"></p>
   <div class="table-scroll">
@@ -58,6 +58,7 @@ let sortCol = null;
 let sortDir = "asc";
 let activeFilterCol = null;
 const selectedRowIds = new Set();
+let selectionAnchorId = null;
 
 function cellText(cell) {
   return cell === null || cell === undefined ? "" : String(cell);
@@ -89,6 +90,9 @@ async function loadData() {
   [...selectedRowIds].forEach(rowId => {
     if (!availableIds.has(rowId)) selectedRowIds.delete(rowId);
   });
+  if (selectionAnchorId && !availableIds.has(selectionAnchorId)) {
+    selectionAnchorId = null;
+  }
   buildHeader();
   renderRows();
 }
@@ -104,6 +108,7 @@ function buildHeader() {
     checkbox.id = 'selectAllVisible';
     checkbox.title = 'انتخاب همهٔ ردیف‌های نمایش‌داده‌شده';
     checkbox.onchange = () => {
+      selectionAnchorId = null;
       getFilteredRows().forEach(item => {
         if (!item.rowId) return;
         if (checkbox.checked) selectedRowIds.add(item.rowId);
@@ -305,6 +310,30 @@ function addImageButton(cell, item) {
   return [filename, button];
 }
 
+function updateRowSelection(rowId, checked, shiftKey, filteredRows) {
+  const selectableIds = filteredRows
+    .map(item => item.rowId)
+    .filter(Boolean);
+  const anchorIndex = selectableIds.indexOf(selectionAnchorId);
+  const currentIndex = selectableIds.indexOf(rowId);
+
+  if (shiftKey && anchorIndex >= 0 && currentIndex >= 0) {
+    const start = Math.min(anchorIndex, currentIndex);
+    const end = Math.max(anchorIndex, currentIndex);
+    selectableIds.slice(start, end + 1).forEach(id => {
+      if (checked) selectedRowIds.add(id);
+      else selectedRowIds.delete(id);
+    });
+  } else if (checked) {
+    selectedRowIds.add(rowId);
+  } else {
+    selectedRowIds.delete(rowId);
+  }
+
+  selectionAnchorId = rowId;
+  renderRows();
+}
+
 function renderRows() {
   const body = document.getElementById('tableBody');
   body.innerHTML = '';
@@ -320,11 +349,13 @@ function renderRows() {
       checkbox.type = 'checkbox';
       checkbox.checked = selectedRowIds.has(item.rowId);
       checkbox.disabled = !item.rowId;
-      checkbox.onchange = () => {
-        if (checkbox.checked) selectedRowIds.add(item.rowId);
-        else selectedRowIds.delete(item.rowId);
-        row.classList.toggle('row-selected', checkbox.checked);
-        updateSelectionUi(filtered);
+      checkbox.onclick = event => {
+        updateRowSelection(
+          item.rowId,
+          checkbox.checked,
+          event.shiftKey,
+          filtered
+        );
       };
       selectionCell.appendChild(checkbox);
       row.appendChild(selectionCell);
@@ -341,6 +372,7 @@ function renderRows() {
         td.textContent = text;
       }
       if (text.trim() === 'خطا') td.classList.add('cell-error');
+      if (text.trim() === 'غیرفعال') td.classList.add('cell-disabled');
       row.appendChild(td);
     });
     if (CAN_EDIT) row.appendChild(buildActionCell(row, item));
@@ -388,7 +420,7 @@ function buildActionCell(row, item) {
 function beginRowEdit(row, item, actionCell) {
   row.querySelectorAll('td[data-col]').forEach(td => {
     const index = Number(td.dataset.col);
-    td.classList.remove('cell-error', 'filename-cell');
+    td.classList.remove('cell-error', 'cell-disabled', 'filename-cell');
     td.innerHTML = '';
     const input = document.createElement('input');
     input.type = 'text';

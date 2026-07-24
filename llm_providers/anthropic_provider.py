@@ -19,11 +19,16 @@ KNOWN_MODELS = [
 
 logger = common.logger
 _TOOL_NAME = "submit_ocr_results"
-_TOOLS = [{
-    "name": _TOOL_NAME,
-    "description": "Submit the OCR extraction results for every received IMAGE_ID.",
-    "input_schema": common.RESPONSE_SCHEMA,
-}]
+
+
+def _tools(active_fields=None) -> list:
+    return [{
+        "name": _TOOL_NAME,
+        "description": (
+            "Submit only the enabled OCR extraction fields for every IMAGE_ID."
+        ),
+        "input_schema": common.build_response_schema(active_fields),
+    }]
 
 
 def _message_dump(message) -> str:
@@ -114,6 +119,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
               runtime_options=None) -> dict:
     runtime_options = runtime_options or {}
     client = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds)
+    tools = _tools(runtime_options.get("active_extraction_fields"))
 
     content = [{"type": "text", "text": system_prompt or common.DEFAULT_SYSTEM_PROMPT}]
     total_bytes = 0
@@ -129,7 +135,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
     request_summary = {
         "system_prompt": system_prompt,
         "images": [common.image_log_descriptor(image) for image in images],
-        "tools": _TOOLS,
+        "tools": tools,
         "tool_choice": {"type": "tool", "name": _TOOL_NAME},
     }
     logger.info(
@@ -144,7 +150,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
             message = client.messages.create(
                 model=model,
                 max_tokens=_output_limit(len(images), runtime_options),
-                tools=_TOOLS,
+                tools=tools,
                 tool_choice={"type": "tool", "name": _TOOL_NAME},
                 messages=[{"role": "user", "content": content}],
             )
@@ -175,6 +181,9 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                     images,
                     caravan_names=caravan_names,
                     raw_response=raw_dump,
+                    active_fields=runtime_options.get(
+                        "active_extraction_fields"
+                    ),
                 )
 
         model_exchange_log.log_response(

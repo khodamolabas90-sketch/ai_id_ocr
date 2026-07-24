@@ -16,91 +16,121 @@ from PIL import Image, ImageDraw
 
 import applog
 import date_utils
+import ocr_fields
 
 logger = applog.get_logger()
 
 ERROR_VALUE = "خطا"
+DISABLED_VALUE = ocr_fields.DISABLED_VALUE
 
-REQUIRED_FIELDS = [
-    "first_name", "last_name", "national_id", "birth_date", "gender",
-    "group_name", "mobile_number", "entry_date", "entry_time",
-    "exit_date", "exit_time",
-]
+REQUIRED_FIELDS = list(ocr_fields.FIELD_KEYS[:11])
+MODEL_FIELDS = list(ocr_fields.FIELD_KEYS)
 
-RESPONSE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "results": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "image_id": {
-                        "type": "string",
-                        "description": "Exact IMAGE_ID preceding the image",
-                    },
-                    "first_name": {"type": "string"},
-                    "last_name": {"type": "string"},
-                    "national_id": {"type": "string"},
-                    "birth_date": {"type": "string"},
-                    "gender": {"type": "string"},
-                    "group_name": {"type": "string"},
-                    "mobile_number": {"type": "string"},
-                    "entry_date": {"type": "string"},
-                    "entry_time": {"type": "string"},
-                    "exit_date": {"type": "string"},
-                    "exit_time": {"type": "string"},
-                    "confidence_percent": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 100,
-                    },
-                    "notes": {"type": "string"},
-                },
-                "required": [
-                    "image_id", "first_name", "last_name", "national_id",
-                    "birth_date", "gender", "group_name", "mobile_number",
-                    "entry_date", "entry_time", "exit_date", "exit_time",
-                    "confidence_percent", "notes",
-                ],
-                "additionalProperties": False,
-            },
-        }
+_FIELD_SCHEMAS = {
+    **{field: {"type": "string"} for field in MODEL_FIELDS},
+    "confidence_percent": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
     },
-    "required": ["results"],
-    "additionalProperties": False,
 }
 
-DEFAULT_SYSTEM_PROMPT = """
-OCR Iranian pilgrimage documents. One photo may contain a passport,
-national card, travel card, handwritten sheet, or any combination. Produce
-exactly one record per IMAGE_ID and never mix or reorder people.
 
-Extract: first_name, last_name, national_id, birth_date, gender, group_name,
-mobile_number, entry_date, entry_time, exit_date, exit_time,
-confidence_percent, notes.
+def active_extraction_fields(values=None) -> list:
+    """فیلدهای فعال را با ترتیب استاندارد و سازگاری نسخه‌های قدیمی برمی‌گرداند."""
+    return ocr_fields.normalize_active_fields(values, fallback_to_all=True)
 
-Rules:
-- Labels/order may be absent; infer each field from value shape and context,
-  not fixed position. Combine identity and travel data found in the same photo.
-- Output names/text in Persian. Transliterate Latin-only names to Persian.
-- Dates are Jalali YYYY/MM/DD; convert Gregorian dates. This trip is
-  1405/05/06..1405/05/15, so complete partial travel dates within that range.
-- gender is exactly "مرد" or "زن". Infer from explicit sex, اسکان برادران/
-  اسکان خواهران, then first name; otherwise "خطا".
-- group_name must be copied verbatim from the runtime caravan list.
-- The handwritten Persian mobile number is critical: inspect it twice,
-  distinguish ۰/۵/۶, ۱/۲/۷, ۳/۸, convert digits to ASCII, and accept only a
-  supported Iranian 11-digit 09xxxxxxxxx. Never borrow digits from national
-  ID and never guess.
-- entry_time/exit_time is exactly "صبح", "ظهر", or "مغرب". ص=صبح، ظ=ظهر،
-  ش/شب=مغرب، م/مغرب=مغرب.
-- national_id contains digits only. notes is brief Persian and empty if no issue.
-- confidence_percent is integer 0..100; reduce it for any ambiguity or "خطا".
-- Any missing/illegible/unsupported field is exactly "خطا", never blank or
-  fabricated.
-- Copy each preceding IMAGE_ID exactly into its own result.
-"""
+
+def build_response_schema(active_fields=None) -> dict:
+    """JSON Schema را فقط با IMAGE_ID و فیلدهای فعال می‌سازد."""
+    active = active_extraction_fields(active_fields)
+    properties = {
+        "image_id": {
+            "type": "string",
+            "description": "Exact IMAGE_ID preceding the image",
+        }
+    }
+    properties.update({
+        field: dict(_FIELD_SCHEMAS[field])
+        for field in active
+    })
+    return {
+        "type": "object",
+        "properties": {
+            "results": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": ["image_id", *active],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["results"],
+        "additionalProperties": False,
+    }
+
+
+def default_system_prompt(active_fields=None) -> str:
+    active = active_extraction_fields(active_fields)
+    selected = set(active)
+    rules = [
+        "OCR Iranian pilgrimage documents. One photo may contain a passport, "
+        "national card, travel card, handwritten sheet, or any combination.",
+        "Produce exactly one record per IMAGE_ID; never mix or reorder people.",
+        f"Extract only these fields: {', '.join(active)}.",
+        "Labels/order may be absent; infer requested fields from value shape and "
+        "context, not fixed position.",
+    ]
+    if selected & {"first_name", "last_name", "group_name", "notes"}:
+        rules.append(
+            "Return requested names/text in Persian; transliterate Latin-only names."
+        )
+    if selected & {"birth_date", "entry_date", "exit_date"}:
+        rules.append(
+            "Requested dates are Jalali YYYY/MM/DD; convert Gregorian dates. "
+            "Travel dates fall within 1405/05/06..1405/05/15."
+        )
+    if "gender" in selected:
+        rules.append(
+            'gender is exactly "مرد" or "زن"; use explicit sex, lodging wording, '
+            'then first name, otherwise "خطا".'
+        )
+    if "group_name" in selected:
+        rules.append(
+            "group_name must be copied verbatim from the runtime caravan list."
+        )
+    if "mobile_number" in selected:
+        rules.append(
+            "The handwritten Persian mobile is critical: inspect it twice, "
+            "distinguish similar digits, convert to ASCII, and accept only an "
+            "Iranian 11-digit 09xxxxxxxxx; never guess."
+        )
+    if selected & {"entry_time", "exit_time"}:
+        rules.append(
+            'Requested entry/exit times are exactly "صبح", "ظهر", or "مغرب"; '
+            "ص=صبح، ظ=ظهر، ش/شب=مغرب، م/مغرب=مغرب."
+        )
+    if "national_id" in selected:
+        rules.append("national_id contains digits only.")
+    if "notes" in selected:
+        rules.append("notes is brief Persian and empty when there is no issue.")
+    if "confidence_percent" in selected:
+        rules.append(
+            "confidence_percent is an integer 0..100 for the requested fields."
+        )
+    rules.extend([
+        'A missing/illegible requested field is exactly "خطا", never blank or fabricated.',
+        "Copy each preceding IMAGE_ID exactly into its own result.",
+    ])
+    return "\n".join(rules)
+
+
+DEFAULT_SYSTEM_PROMPT = default_system_prompt()
+# شمای کامل برای سازگاری با افزونه‌های بیرونی؛ پرووایدرهای داخلی در هر
+# درخواست schema پویا می‌سازند.
+RESPONSE_SCHEMA = build_response_schema()
 
 # نام قدیمی برای سازگاری با افزونه‌های پرووایدر احتمالی بیرون از مخزن.
 SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
@@ -119,31 +149,45 @@ def clean_caravan_names(values) -> list:
     return output
 
 
-def build_system_prompt(main_prompt: str = "", caravan_names=None) -> str:
+def build_system_prompt(main_prompt: str = "", caravan_names=None,
+                        active_fields=None) -> str:
     """
     پرامپت قابل‌ویرایش مدیر را با قواعد سیستمی پویا ترکیب می‌کند.
     فهرست کاروان‌ها در هر اجرا از تنظیمات خوانده می‌شود تا خروجی گروه به
     همان گزینه‌های مصوب محدود باشد.
     """
-    base_prompt = (main_prompt or "").strip() or DEFAULT_SYSTEM_PROMPT.strip()
+    active = active_extraction_fields(active_fields)
+    selected = set(active)
+    base_prompt = (
+        (main_prompt or "").strip()
+        or default_system_prompt(active)
+    )
     caravans = clean_caravan_names(caravan_names)
-    caravan_json = json.dumps(caravans, ensure_ascii=False)
-    dynamic_rules = f"""
-
-RUNTIME ENFORCEMENT — THESE RULES OVERRIDE ANY CONFLICTING TEXT ABOVE:
-1. The only valid current-year caravan names are this exact JSON list:
-   {caravan_json}
-   The value of group_name MUST be copied exactly from this list. If the
-   image does not support a reliable choice, use the exact value "خطا".
-2. Every image is introduced by an IMAGE_ID. Copy that ID exactly and bind
-   only the immediately following image's information to it. Never infer
-   filenames and never reorder people.
-3. Treat handwritten Persian mobile digits as a critical field. Read them
-   twice and return an 11-digit 09xxxxxxxxx number only when supported.
-4. For night, both "مغرب" and its abbreviation "م" mean "مغرب".
-5. confidence_percent must be an integer from 0 through 100.
-"""
-    return base_prompt + dynamic_rules
+    active_json = json.dumps(active, ensure_ascii=False)
+    rules = [
+        "",
+        "RUNTIME ENFORCEMENT — THESE RULES OVERRIDE CONFLICTING TEXT ABOVE:",
+        f"- Extract and return ONLY these enabled fields: {active_json}.",
+        "- Do not extract, infer, mention, or return any field outside that list.",
+        "- Every image has an IMAGE_ID. Copy it exactly and bind only the next "
+        "image to it; never infer filenames or reorder people.",
+    ]
+    if "group_name" in selected:
+        caravan_json = json.dumps(caravans, ensure_ascii=False)
+        rules.append(
+            "- group_name must be copied exactly from this current-year caravan "
+            f"list: {caravan_json}; otherwise use \"خطا\"."
+        )
+    if "mobile_number" in selected:
+        rules.append(
+            "- Read handwritten Persian mobile digits twice and return a supported "
+            "11-digit 09xxxxxxxxx only."
+        )
+    if selected & {"entry_time", "exit_time"}:
+        rules.append('- For night, both "مغرب" and "م" mean "مغرب".')
+    if "confidence_percent" in selected:
+        rules.append("- confidence_percent is an integer from 0 through 100.")
+    return base_prompt + "\n" + "\n".join(rules)
 
 
 def image_binding_text(image) -> str:
@@ -539,7 +583,7 @@ def _canonical_caravan(value: str, caravan_names) -> str:
     return lookup.get(normalize_text_for_match(value), ERROR_VALUE)
 
 
-def postprocess_record(raw: dict, caravan_names=None) -> dict:
+def postprocess_record(raw: dict, caravan_names=None, active_fields=None) -> dict:
     """
     خروجی خام مدل (هر پرووایدری) را به یک ساختار یکسان و تمیز تبدیل می‌کند:
     - مقدارهای خالی/انگلیسی "Error" -> "خطا"
@@ -548,8 +592,15 @@ def postprocess_record(raw: dict, caravan_names=None) -> dict:
     - جنسیت: نرمال‌سازی به دقیقا "مرد" یا "زن"
     - ساعت ورود/خروج: نرمال‌سازی ص/ظ/ش/م به صبح/ظهر/مغرب
     """
-    out = {}
+    active = set(active_extraction_fields(active_fields))
+    out = {
+        field: DISABLED_VALUE
+        for field in MODEL_FIELDS
+        if field not in active
+    }
     for field in REQUIRED_FIELDS:
+        if field not in active:
+            continue
         value = raw.get(field)
         if value is None:
             value = ERROR_VALUE
@@ -561,11 +612,11 @@ def postprocess_record(raw: dict, caravan_names=None) -> dict:
                 value = v
         out[field] = value
 
-    if out["national_id"] != ERROR_VALUE:
+    if "national_id" in active and out["national_id"] != ERROR_VALUE:
         cleaned = _normalize_digits_only(out["national_id"])
         out["national_id"] = cleaned if cleaned else ERROR_VALUE
 
-    if out["mobile_number"] != ERROR_VALUE:
+    if "mobile_number" in active and out["mobile_number"] != ERROR_VALUE:
         cleaned = _normalize_digits_keep_plus(out["mobile_number"])
         if cleaned.startswith("+98") and len(cleaned) == 13:
             cleaned = "0" + cleaned[3:]
@@ -577,30 +628,40 @@ def postprocess_record(raw: dict, caravan_names=None) -> dict:
             cleaned if len(cleaned) == 11 and cleaned.startswith("09") else ERROR_VALUE
         )
 
-    if out["gender"] != ERROR_VALUE:
+    if "gender" in active and out["gender"] != ERROR_VALUE:
         out["gender"] = _normalize_gender(out["gender"])
 
     for field in ("entry_time", "exit_time"):
-        if out[field] != ERROR_VALUE:
+        if field in active and out[field] != ERROR_VALUE:
             out[field] = _normalize_time_of_day(out[field])
 
     for field in ("birth_date", "entry_date", "exit_date"):
-        if out[field] != ERROR_VALUE:
+        if field in active and out[field] != ERROR_VALUE:
             g_date = date_utils.parse_flexible_date(out[field])
             if g_date is not None:
                 out[field] = date_utils.to_jalali_str(g_date)
             # اگر تجزیه نشد، مقدار اصلی مدل (احتمالا هنوز شمسی معتبر با فرمت غیرمعمول) نگه داشته می‌شود
 
-    notes = raw.get("notes", "")
-    notes = notes if isinstance(notes, str) else ""
-    if caravan_names:
+    if "notes" in active:
+        notes = raw.get("notes", "")
+        notes = notes if isinstance(notes, str) else ""
+    else:
+        notes = DISABLED_VALUE
+    if "group_name" in active and caravan_names:
         original_group = out["group_name"]
         out["group_name"] = _canonical_caravan(original_group, caravan_names)
-        if out["group_name"] == ERROR_VALUE and original_group != ERROR_VALUE:
+        if (
+            "notes" in active
+            and out["group_name"] == ERROR_VALUE
+            and original_group != ERROR_VALUE
+        ):
             warning = "نام کاروان بازگشتی مدل در فهرست مصوب امسال نبود."
             notes = f"{notes} {warning}".strip()
 
-    out["confidence_percent"] = _normalize_confidence(raw.get("confidence_percent"))
+    if "confidence_percent" in active:
+        out["confidence_percent"] = _normalize_confidence(
+            raw.get("confidence_percent")
+        )
     out["notes"] = notes
     out["ocr_status"] = raw.get("ocr_status", "موفق")
     out["raw_response"] = raw.get("raw_response", "")
@@ -608,7 +669,7 @@ def postprocess_record(raw: dict, caravan_names=None) -> dict:
 
 
 def map_results_to_images(data: dict, images: list, caravan_names=None,
-                          raw_response: str = "") -> dict:
+                          raw_response: str = "", active_fields=None) -> dict:
     """
     نتایج را فقط بر پایهٔ IMAGE_ID به تصاویر جفت می‌کند.
     کمبود، شناسهٔ ناشناخته یا شناسهٔ تکراری کل پاسخ را نامعتبر می‌کند تا
@@ -635,7 +696,11 @@ def map_results_to_images(data: dict, images: list, caravan_names=None,
                 raw_response,
             )
         seen.add(image_id)
-        mapped[image_id] = postprocess_record(item, caravan_names=caravan_names)
+        mapped[image_id] = postprocess_record(
+            item,
+            caravan_names=caravan_names,
+            active_fields=active_fields,
+        )
 
     missing = expected_ids - seen
     if missing or len(data["results"]) != len(images):
@@ -648,15 +713,21 @@ def map_results_to_images(data: dict, images: list, caravan_names=None,
 
 
 def build_error_records(images, notes: str, ocr_status: str = "خطا در ارتباط با مدل",
-                        raw_response: str = ""):
+                        raw_response: str = "", active_fields=None):
+    active = set(active_extraction_fields(active_fields))
     output = {}
     full_response = raw_response or notes
     for image in images:
         image_id = getattr(image, "image_id", None) or str(image)
-        record = {field: ERROR_VALUE for field in REQUIRED_FIELDS}
-        record["confidence_percent"] = 0
+        record = {
+            field: ERROR_VALUE if field in active else DISABLED_VALUE
+            for field in REQUIRED_FIELDS
+        }
+        record["confidence_percent"] = (
+            0 if "confidence_percent" in active else DISABLED_VALUE
+        )
         record["model_used"] = ""
-        record["notes"] = notes
+        record["notes"] = notes if "notes" in active else DISABLED_VALUE
         record["ocr_status"] = ocr_status
         record["raw_response"] = full_response if ocr_status == "خطا در ارتباط با مدل" else ""
         output[image_id] = record

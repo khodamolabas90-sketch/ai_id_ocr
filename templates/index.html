@@ -98,14 +98,41 @@
            value="{{ settings.get('max_output_tokens_per_image', 512) }}">
     <p class="hint">سقف نهایی متناسب با تعداد عکس‌های دسته محاسبه می‌شود. مقدار پیشنهادی ۵۱۲ مانع خروجی/Thinking بسیار طولانی می‌شود.</p>
 
+    <h3>پارامترهای مورد نیاز استخراج</h3>
+    <p class="hint">
+      فقط فیلدهای علامت‌خورده در پرامپت و JSON Schema مدل قرار می‌گیرند.
+      مقدار فیلدهای خاموش در جدول افراد «غیرفعال» ثبت می‌شود.
+    </p>
+    <div class="field-selection-actions">
+      <button type="button" class="secondary tiny-button" id="selectAllFieldsBtn">فعال‌سازی همه</button>
+      <button type="button" class="secondary tiny-button" id="clearAllFieldsBtn">غیرفعال‌سازی همه</button>
+      <span id="activeFieldCount" class="msg"></span>
+    </div>
+    <div class="extraction-fields-grid">
+      {% set active_fields = settings.get('active_extraction_fields', []) %}
+      {% for field in extraction_fields %}
+      <label class="extraction-field-option">
+        <input type="checkbox"
+               class="extraction-field-checkbox"
+               value="{{ field.key }}"
+               {% if field.key in active_fields %}checked{% endif %}>
+        <span>
+          {{ field.label }}
+          <small>{{ field.group }}</small>
+        </span>
+      </label>
+      {% endfor %}
+    </div>
+    <p class="hint">حداقل یک پارامتر باید فعال بماند. IMAGE_ID برای جلوگیری از جابه‌جایی افراد همیشه به‌صورت داخلی فعال است.</p>
+
     <label>فهرست کاروان‌های امسال (هر نام در یک خط)</label>
     <textarea id="caravanNames" rows="8" placeholder="نام کاروان اول&#10;نام کاروان دوم">{{ settings.get('caravan_names', []) | join('\n') }}</textarea>
-    <p class="hint">مدل اجازه دارد نام گروه را فقط از همین فهرست انتخاب کند.</p>
+    <p class="hint">وقتی «نام گروه/کاروان» فعال است، مدل فقط از این فهرست انتخاب می‌کند و وارد کردن حداقل یک نام الزامی است.</p>
 
     {% if user.role == 'admin' %}
     <label>پرامپت اصلی برنامه (فقط ادمین)</label>
     <textarea id="mainPrompt" rows="20">{{ settings.get('main_prompt') or default_prompt }}</textarea>
-    <p class="hint">قواعد پویا مثل شناسهٔ یکتای عکس، فهرست کاروان‌ها، موبایل دست‌نویس و درصد اطمینان به‌صورت خودکار به انتهای این متن افزوده می‌شوند.</p>
+    <p class="hint">فهرست فیلدهای فعال و قواعد مرتبط به‌صورت پویا اعمال می‌شوند و بر متن سفارشی اولویت دارند.</p>
     {% endif %}
 
     <label>مسیر فایل اکسل خروجی</label>
@@ -228,6 +255,7 @@ const PROVIDERS_INFO = {
   {% endfor %}
 };
 const INITIAL_MODEL_PRIORITY = {{ settings.get('model_priority', []) | tojson }};
+const DEFAULT_MAIN_PROMPT = {{ default_prompt | tojson }};
 
 function populatePriorityModels(priorityIndex, selectedModel = '') {
   const providerSelect = document.querySelector(`.priority-provider[data-priority="${priorityIndex}"]`);
@@ -327,6 +355,9 @@ function serializeSettingsForm() {
     max_image_size_mb: document.getElementById('maxImageSizeMb').value,
     gemini_media_resolution: document.getElementById('geminiMediaResolution').value,
     max_output_tokens_per_image: document.getElementById('maxOutputTokensPerImage').value,
+    active_extraction_fields: [...document.querySelectorAll(
+      '.extraction-field-checkbox:checked'
+    )].map(checkbox => checkbox.value),
     caravan_names: document.getElementById('caravanNames').value
       .split(/\r?\n/)
       .map(v => v.trim())
@@ -334,7 +365,10 @@ function serializeSettingsForm() {
     excel_path: document.getElementById('excelPath').value,
   };
   {% if user.role == 'admin' %}
-  settings.main_prompt = document.getElementById('mainPrompt').value;
+  const promptValue = document.getElementById('mainPrompt').value;
+  settings.main_prompt = promptValue.trim() === DEFAULT_MAIN_PROMPT.trim()
+    ? ''
+    : promptValue;
   {% endif %}
   return settings;
 }
@@ -344,15 +378,45 @@ initPrioritySelectors();
 let initialSettingsSnapshot = JSON.stringify(serializeSettingsForm());
 
 function checkSettingsChanged() {
+  updateActiveFieldCount();
   const changed = JSON.stringify(serializeSettingsForm()) !== initialSettingsSnapshot;
   document.getElementById('saveSettingsBtn').disabled = !changed;
 }
 
-document.querySelectorAll('.priority-provider, .priority-model-select, .priority-model-custom, .provider-api-key, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #geminiMediaResolution, #maxOutputTokensPerImage, #caravanNames, #excelPath{% if user.role == "admin" %}, #mainPrompt{% endif %}')
+function updateActiveFieldCount() {
+  const count = document.querySelectorAll(
+    '.extraction-field-checkbox:checked'
+  ).length;
+  const countBox = document.getElementById('activeFieldCount');
+  countBox.textContent = `${count.toLocaleString('fa-IR')} پارامتر فعال`;
+  countBox.classList.toggle('field-count-empty', count === 0);
+}
+
+function setAllExtractionFields(checked) {
+  document.querySelectorAll('.extraction-field-checkbox').forEach(checkbox => {
+    checkbox.checked = checked;
+  });
+  checkSettingsChanged();
+}
+
+document.getElementById('selectAllFieldsBtn').onclick = () => {
+  setAllExtractionFields(true);
+};
+document.getElementById('clearAllFieldsBtn').onclick = () => {
+  setAllExtractionFields(false);
+};
+
+document.querySelectorAll('.priority-provider, .priority-model-select, .priority-model-custom, .provider-api-key, .extraction-field-checkbox, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #geminiMediaResolution, #maxOutputTokensPerImage, #caravanNames, #excelPath{% if user.role == "admin" %}, #mainPrompt{% endif %}')
   .forEach(el => el.addEventListener('input', checkSettingsChanged));
+updateActiveFieldCount();
 
 document.getElementById('saveSettingsBtn').onclick = async () => {
   const body = serializeSettingsForm();
+  if (body.active_extraction_fields.length === 0) {
+    document.getElementById('saveMsg').textContent =
+      '✘ حداقل یک پارامتر استخراج را فعال کنید.';
+    return;
+  }
   const data = await apiFetch('/save_settings', {method: 'POST', body: JSON.stringify(body)});
   const msg = document.getElementById('saveMsg');
   if (data.ok) {

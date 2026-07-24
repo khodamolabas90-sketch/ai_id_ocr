@@ -10,6 +10,8 @@ import secrets
 import sys
 from copy import deepcopy
 
+import ocr_fields
+
 
 def get_base_dir():
     """
@@ -28,9 +30,12 @@ CONFIG_PATH = os.path.join(BASE_DIR, "settings.json")
 # نسخه‌های قبلی متن بلند پیش‌فرض را هنگام ذخیرهٔ فرم به‌عنوان main_prompt
 # نگه می‌داشتند. این اثرانگشت فقط همان متن دقیق و دست‌نخورده را تشخیص می‌دهد؛
 # بنابراین پرامپت‌های واقعاً سفارشی کاربر هرگز بازنویسی نمی‌شوند.
-_LEGACY_BUNDLED_PROMPT_SHA256 = (
-    "845d9af8cfe722520b12284e072a1b3e7283291cc3c542fd53a8766aa8edab65"
-)
+_BUNDLED_PROMPT_SHA256 = {
+    # پرامپت بلند نسخهٔ نخست
+    "845d9af8cfe722520b12284e072a1b3e7283291cc3c542fd53a8766aa8edab65",
+    # پرامپت فشردهٔ نسخهٔ کنترل هزینه
+    "cb7ad768c5df9c6384140615c09ac6e2c742df60a48326b0ae2a3a4583d2349c",
+}
 
 DEFAULT_SETTINGS = {
     "llm_provider": "gemini",
@@ -58,6 +63,8 @@ DEFAULT_SETTINGS = {
     "gemini_media_resolution": "medium",
     # سقف خروجی متناسب با تعداد تصاویر هر دسته محاسبه می‌شود.
     "max_output_tokens_per_image": 512,
+    # نبود این کلید در تنظیمات نسخه‌های قبلی به معنی فعال بودن همهٔ فیلدهاست.
+    "active_extraction_fields": list(ocr_fields.DEFAULT_ACTIVE_FIELDS),
     "caravan_names": [],
     # رشتهٔ خالی یعنی استفاده از پرامپت استاندارد داخل llm_providers/common.py
     "main_prompt": "",
@@ -87,11 +94,17 @@ def load_settings():
             if (
                 saved_prompt
                 and hashlib.sha256(saved_prompt.encode("utf-8")).hexdigest()
-                == _LEGACY_BUNDLED_PROMPT_SHA256
+                in _BUNDLED_PROMPT_SHA256
             ):
                 # رشتهٔ خالی باعث استفاده از پرامپت کوتاه و بهینهٔ نسخهٔ
                 # جاری می‌شود و در ذخیرهٔ بعدی نیز به شکل جدید ثبت خواهد شد.
                 merged["main_prompt"] = ""
+            merged["active_extraction_fields"] = (
+                ocr_fields.normalize_active_fields(
+                    data.get("active_extraction_fields"),
+                    fallback_to_all=True,
+                )
+            )
             # مهاجرت بی‌وقفه از تنظیمات تک‌پرووایدری نسخه‌های قدیمی.
             if "provider_priority" not in data:
                 merged["provider_priority"] = [

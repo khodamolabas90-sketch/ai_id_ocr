@@ -133,12 +133,18 @@ def validate_configuration(settings: dict, timeout_seconds: float = 30) -> dict:
     except ConfigurationError as exc:
         return {"ok": False, "providers": [], "error": str(exc)}
 
+    active_fields = common.active_extraction_fields(
+        settings.get("active_extraction_fields")
+    )
     caravan_names = common.clean_caravan_names(settings.get("caravan_names"))
-    if not caravan_names:
+    if "group_name" in active_fields and not caravan_names:
         return {
             "ok": False,
             "providers": [],
-            "error": "فهرست کاروان‌های امسال خالی است؛ پیش از پردازش حداقل یک کاروان وارد کنید.",
+            "error": (
+                "فیلد نام گروه فعال است اما فهرست کاروان‌های امسال خالی است؛ "
+                "حداقل یک کاروان وارد یا این فیلد را غیرفعال کنید."
+            ),
         }
 
     results = []
@@ -188,8 +194,13 @@ def run_ocr_batch_with_fallback(settings: dict, images: list, *,
     )))
     timeout_seconds = float(settings.get("request_timeout_seconds", 120))
     caravan_names = common.clean_caravan_names(settings.get("caravan_names"))
+    active_fields = common.active_extraction_fields(
+        settings.get("active_extraction_fields")
+    )
     system_prompt = common.build_system_prompt(
-        settings.get("main_prompt", ""), caravan_names
+        settings.get("main_prompt", ""),
+        caravan_names,
+        active_fields=active_fields,
     )
 
     failures = []

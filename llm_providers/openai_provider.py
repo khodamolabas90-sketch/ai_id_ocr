@@ -114,7 +114,9 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
         "type": "json_schema",
         "json_schema": {
             "name": "ocr_results",
-            "schema": common.RESPONSE_SCHEMA,
+            "schema": common.build_response_schema(
+                runtime_options.get("active_extraction_fields")
+            ),
             "strict": True,
         },
     }
@@ -175,7 +177,11 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 f"خروجی مدل JSON معتبر نبود: {exc}", raw_response=raw_text
             ) from exc
         return common.map_results_to_images(
-            parsed, images, caravan_names=caravan_names, raw_response=raw_text
+            parsed,
+            images,
+            caravan_names=caravan_names,
+            raw_response=raw_text,
+            active_fields=runtime_options.get("active_extraction_fields"),
         )
 
     return common.retry_call(

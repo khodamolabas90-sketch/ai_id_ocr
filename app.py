@@ -30,6 +30,7 @@ import llm_providers
 import model_exchange_log
 import native_dialogs
 import network_info
+import ocr_fields
 import users
 from llm_providers.common import CreditExhausted, OperationCancelled
 
@@ -237,13 +238,19 @@ def api_reset_password(username):
 def index():
     settings = config.load_settings()
     user = auth.current_user()
+    active_fields = llm_providers.common.active_extraction_fields(
+        settings.get("active_extraction_fields")
+    )
     with ACTIVE_JOB_LOCK:
         active_job_id = ACTIVE_JOB["id"]
     return render_template(
         "index.html",
         settings=settings,
         providers=llm_providers.list_providers_for_ui(),
-        default_prompt=llm_providers.common.DEFAULT_SYSTEM_PROMPT.strip(),
+        default_prompt=llm_providers.common.default_system_prompt(
+            active_fields
+        ).strip(),
+        extraction_fields=ocr_fields.fields_for_ui(),
         user=user,
         active_job_id=active_job_id,
         csrf_token=auth.get_csrf_token(),
@@ -284,6 +291,18 @@ def save_settings():
             "ok": False,
             "error": "سقف توکن خروجی هر عکس باید بین ۲۵۶ تا ۲۰۴۸ باشد.",
         }), 400
+    try:
+        active_extraction_fields = ocr_fields.validate_active_fields(
+            data.get(
+                "active_extraction_fields",
+                current.get(
+                    "active_extraction_fields",
+                    ocr_fields.DEFAULT_ACTIVE_FIELDS,
+                ),
+            )
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
     submitted_providers = data.get("providers") or {}
     if not isinstance(submitted_providers, dict):
@@ -393,6 +412,7 @@ def save_settings():
         "max_retries": max_attempts,
         "gemini_media_resolution": media_resolution,
         "max_output_tokens_per_image": max_output_tokens_per_image,
+        "active_extraction_fields": active_extraction_fields,
         "caravan_names": caravan_names,
         "excel_path": data.get("excel_path") or current["excel_path"],
     }
@@ -499,6 +519,9 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
         parallel_workers = max(1, int(settings.get("parallel_workers", 3)))
         max_image_bytes = int(float(settings.get("max_image_size_mb", 1.5)) * 1024 * 1024)
         excel_path = settings.get("excel_path")
+        active_fields = llm_providers.common.active_extraction_fields(
+            settings.get("active_extraction_fields")
+        )
 
         chain = llm_providers.get_priority_chain(settings)
         chain_label = " ← ".join(
@@ -507,6 +530,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
         logger.info(
             f"شروع پردازش: {len(image_paths)} عکس، اندازه دسته {batch_size}، "
             f"{parallel_workers} دسته هم‌زمان، زنجیره مدل: {chain_label}، "
+            f"{len(active_fields)} فیلد فعال، "
             f"سقف هر JPEG: {max_image_bytes / 1024 / 1024:.2f} MB"
         )
         job["log"].append(f"اعتبار کلیدها و مدل‌ها تأیید شد: {chain_label}")
@@ -561,6 +585,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                     batch,
                     notes=str(exc),
                     raw_response=exc.raw_response,
+                    active_fields=active_fields,
                 )
                 job["log"].append(
                     "⛔ همهٔ مدل‌های اولویت‌بندی‌شده برای یک دسته ناموفق بودند."
@@ -573,6 +598,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                     batch,
                     notes=str(exc),
                     raw_response=getattr(exc, "raw_response", "") or str(exc),
+                    active_fields=active_fields,
                 )
 
             records = []
@@ -583,6 +609,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                     fields = llm_providers.common.build_error_records(
                         [prepared],
                         notes="برای شناسهٔ یکتای این تصویر نتیجه‌ای دریافت نشد.",
+                        active_fields=active_fields,
                     )[prepared.image_id]
                 records.append({
                     **meta,
@@ -657,6 +684,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                     [os.path.basename(source_path)],
                     notes=str(exc),
                     ocr_status="خطا در آماده‌سازی تصویر",
+                    active_fields=active_fields,
                 )[os.path.basename(source_path)]
                 excel_manager.append_records(excel_path, [{
                     **meta,

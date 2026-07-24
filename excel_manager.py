@@ -11,6 +11,7 @@ from openpyxl.utils import get_column_letter
 
 import applog
 import date_utils
+import ocr_fields
 
 logger = applog.get_logger()
 
@@ -255,13 +256,17 @@ def update_person_record(excel_path: str, record_id: str, changes: dict):
 
     cleaned = dict(changes)
     if HEADER_CONFIDENCE in cleaned:
-        try:
-            confidence = int(float(str(cleaned[HEADER_CONFIDENCE]).strip()))
-        except (TypeError, ValueError):
-            return False, "درصد اطمینان باید عددی بین ۰ تا ۱۰۰ باشد."
-        if not 0 <= confidence <= 100:
-            return False, "درصد اطمینان باید بین ۰ تا ۱۰۰ باشد."
-        cleaned[HEADER_CONFIDENCE] = confidence
+        confidence_text = str(cleaned[HEADER_CONFIDENCE]).strip()
+        if confidence_text == ocr_fields.DISABLED_VALUE:
+            cleaned[HEADER_CONFIDENCE] = ocr_fields.DISABLED_VALUE
+        else:
+            try:
+                confidence = int(float(confidence_text))
+            except (TypeError, ValueError):
+                return False, "درصد اطمینان باید عددی بین ۰ تا ۱۰۰ باشد."
+            if not 0 <= confidence <= 100:
+                return False, "درصد اطمینان باید بین ۰ تا ۱۰۰ باشد."
+            cleaned[HEADER_CONFIDENCE] = confidence
 
     with _lock:
         try:
@@ -407,12 +412,22 @@ def rebuild_summary_sheet(excel_path: str):
                 )
                 entry_raw = _value(row, mapping, HEADER_ENTRY)
                 exit_raw = _value(row, mapping, HEADER_EXIT)
-                if not group_name or str(group_name).strip() in ("", ERROR_VALUE):
+                if not group_name or str(group_name).strip() in (
+                    "",
+                    ERROR_VALUE,
+                    ocr_fields.DISABLED_VALUE,
+                ):
                     group_name = "نامشخص"
                 else:
                     group_name = str(group_name).strip()
 
-                if entry_raw in (None, "", ERROR_VALUE) or exit_raw in (None, "", ERROR_VALUE):
+                missing_values = (
+                    None,
+                    "",
+                    ERROR_VALUE,
+                    ocr_fields.DISABLED_VALUE,
+                )
+                if entry_raw in missing_values or exit_raw in missing_values:
                     skipped += 1
                     continue
                 entry_date = date_utils.parse_flexible_date(entry_raw)
