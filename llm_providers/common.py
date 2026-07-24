@@ -22,6 +22,10 @@ logger = applog.get_logger()
 
 ERROR_VALUE = "خطا"
 DISABLED_VALUE = ocr_fields.DISABLED_VALUE
+DEFAULT_PROMPT_BEGIN = "[[AI_ID_OCR_DEFAULT_BEGIN]]"
+DEFAULT_PROMPT_END = "[[AI_ID_OCR_DEFAULT_END]]"
+RUNTIME_PROMPT_BEGIN = "[[AI_ID_OCR_RUNTIME_BEGIN]]"
+RUNTIME_PROMPT_END = "[[AI_ID_OCR_RUNTIME_END]]"
 
 REQUIRED_FIELDS = list(ocr_fields.FIELD_KEYS[:11])
 MODEL_FIELDS = list(ocr_fields.FIELD_KEYS)
@@ -136,6 +140,50 @@ RESPONSE_SCHEMA = build_response_schema()
 SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
 
 
+def strip_runtime_prompt(prompt: str) -> str:
+    """
+    بخش پویایی را که رابط کاربری برای پیش‌نمایش به انتهای پرامپت افزوده
+    حذف می‌کند. این کار مانع ذخیره یا ارسال چندبارهٔ همان قواعد می‌شود.
+    """
+    text = str(prompt or "")
+    pattern = re.compile(
+        rf"\s*{re.escape(RUNTIME_PROMPT_BEGIN)}.*?"
+        rf"{re.escape(RUNTIME_PROMPT_END)}\s*",
+        flags=re.DOTALL,
+    )
+    return pattern.sub("\n", text).strip()
+
+
+def refresh_managed_default_prompt(prompt: str, active_fields=None) -> str:
+    """
+    اگر متن شامل بخش پیش‌فرض مدیریت‌شده باشد، فقط همان بخش را مطابق
+    checkboxهای فعلی بازسازی می‌کند و نوشته‌های سفارشی بیرون آن را نگه می‌دارد.
+    """
+    text = str(prompt or "")
+    active = active_extraction_fields(active_fields)
+    managed = (
+        f"{DEFAULT_PROMPT_BEGIN}\n"
+        f"{default_system_prompt(active)}\n"
+        f"{DEFAULT_PROMPT_END}"
+    )
+    pattern = re.compile(
+        rf"{re.escape(DEFAULT_PROMPT_BEGIN)}.*?"
+        rf"{re.escape(DEFAULT_PROMPT_END)}",
+        flags=re.DOTALL,
+    )
+    if pattern.search(text):
+        return pattern.sub(managed, text).strip()
+    return text.strip()
+
+
+def managed_default_prompt(active_fields=None) -> str:
+    """نسخهٔ علامت‌گذاری‌شدهٔ پرامپت پیش‌فرض برای ویرایشگر زنده."""
+    return refresh_managed_default_prompt(
+        f"{DEFAULT_PROMPT_BEGIN}\n{DEFAULT_PROMPT_END}",
+        active_fields,
+    )
+
+
 def clean_caravan_names(values) -> list:
     """فهرست کاروان‌ها را پاک‌سازی و بدون تکرار برمی‌گرداند."""
     output = []
@@ -149,8 +197,12 @@ def clean_caravan_names(values) -> list:
     return output
 
 
-def build_system_prompt(main_prompt: str = "", caravan_names=None,
-                        active_fields=None) -> str:
+def build_system_prompt(
+    main_prompt: str = "",
+    caravan_names=None,
+    active_fields=None,
+    include_editor_markers: bool = False,
+) -> str:
     """
     پرامپت قابل‌ویرایش مدیر را با قواعد سیستمی پویا ترکیب می‌کند.
     فهرست کاروان‌ها در هر اجرا از تنظیمات خوانده می‌شود تا خروجی گروه به
@@ -158,14 +210,23 @@ def build_system_prompt(main_prompt: str = "", caravan_names=None,
     """
     active = active_extraction_fields(active_fields)
     selected = set(active)
-    base_prompt = (
-        (main_prompt or "").strip()
-        or default_system_prompt(active)
-    )
+    submitted_base = strip_runtime_prompt(main_prompt)
+    if submitted_base:
+        base_prompt = refresh_managed_default_prompt(submitted_base, active)
+    elif include_editor_markers:
+        base_prompt = managed_default_prompt(active)
+    else:
+        base_prompt = default_system_prompt(active)
+    if not include_editor_markers:
+        base_prompt = (
+            base_prompt
+            .replace(DEFAULT_PROMPT_BEGIN, "")
+            .replace(DEFAULT_PROMPT_END, "")
+            .strip()
+        )
     caravans = clean_caravan_names(caravan_names)
     active_json = json.dumps(active, ensure_ascii=False)
     rules = [
-        "",
         "RUNTIME ENFORCEMENT — THESE RULES OVERRIDE CONFLICTING TEXT ABOVE:",
         f"- Extract and return ONLY these enabled fields: {active_json}.",
         "- Do not extract, infer, mention, or return any field outside that list.",
@@ -187,7 +248,10 @@ def build_system_prompt(main_prompt: str = "", caravan_names=None,
         rules.append('- For night, both "مغرب" and "م" mean "مغرب".')
     if "confidence_percent" in selected:
         rules.append("- confidence_percent is an integer from 0 through 100.")
-    return base_prompt + "\n" + "\n".join(rules)
+    if include_editor_markers:
+        rules.insert(0, RUNTIME_PROMPT_BEGIN)
+        rules.append(RUNTIME_PROMPT_END)
+    return base_prompt + "\n\n" + "\n".join(rules)
 
 
 def image_binding_text(image) -> str:

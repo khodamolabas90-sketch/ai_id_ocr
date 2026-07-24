@@ -241,15 +241,22 @@ def index():
     active_fields = llm_providers.common.active_extraction_fields(
         settings.get("active_extraction_fields")
     )
+    saved_main_prompt = str(settings.get("main_prompt") or "")
+    prompt_is_automatic = not saved_main_prompt.strip()
+    prompt_editor_text = llm_providers.common.build_system_prompt(
+        saved_main_prompt,
+        settings.get("caravan_names", []),
+        active_fields=active_fields,
+        include_editor_markers=True,
+    )
     with ACTIVE_JOB_LOCK:
         active_job_id = ACTIVE_JOB["id"]
     return render_template(
         "index.html",
         settings=settings,
         providers=llm_providers.list_providers_for_ui(),
-        default_prompt=llm_providers.common.default_system_prompt(
-            active_fields
-        ).strip(),
+        prompt_editor_text=prompt_editor_text,
+        prompt_is_automatic=prompt_is_automatic,
         extraction_fields=ocr_fields.fields_for_ui(),
         user=user,
         active_job_id=active_job_id,
@@ -417,10 +424,64 @@ def save_settings():
         "excel_path": data.get("excel_path") or current["excel_path"],
     }
     if auth.current_user()["role"] == "admin" and "main_prompt" in data:
-        update["main_prompt"] = str(data.get("main_prompt") or "")
+        prompt_is_automatic = data.get("main_prompt_is_automatic", False)
+        if not isinstance(prompt_is_automatic, bool):
+            return jsonify({
+                "ok": False,
+                "error": "وضعیت همگام‌سازی خودکار پرامپت معتبر نیست.",
+            }), 400
+        submitted_prompt = llm_providers.common.strip_runtime_prompt(
+            data.get("main_prompt")
+        )
+        generated_default = llm_providers.common.default_system_prompt(
+            active_extraction_fields
+        ).strip()
+        update["main_prompt"] = (
+            ""
+            if prompt_is_automatic
+            or submitted_prompt.strip() == generated_default
+            else submitted_prompt
+        )
     updated = config.save_settings(update)
     logger.info("تنظیمات توسط کاربر بروزرسانی شد.")
     return jsonify({"ok": True, "settings": updated})
+
+
+@app.route("/api/prompt_preview", methods=["POST"])
+@auth.role_required("admin")
+def api_prompt_preview():
+    data = request.get_json(force=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({
+            "ok": False,
+            "error": "ساختار درخواست پیش‌نمایش پرامپت معتبر نیست.",
+        }), 400
+    try:
+        active_fields = ocr_fields.validate_active_fields(
+            data.get("active_extraction_fields")
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    prompt_is_automatic = data.get("main_prompt_is_automatic", False)
+    if not isinstance(prompt_is_automatic, bool):
+        return jsonify({
+            "ok": False,
+            "error": "وضعیت همگام‌سازی خودکار پرامپت معتبر نیست.",
+        }), 400
+
+    base_prompt = ""
+    if not prompt_is_automatic:
+        base_prompt = llm_providers.common.strip_runtime_prompt(
+            data.get("main_prompt")
+        )
+    prompt = llm_providers.common.build_system_prompt(
+        base_prompt,
+        data.get("caravan_names", []),
+        active_fields=active_fields,
+        include_editor_markers=True,
+    )
+    return jsonify({"ok": True, "prompt": prompt})
 
 
 @app.route("/browse_folder", methods=["POST"])

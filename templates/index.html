@@ -131,8 +131,17 @@
 
     {% if user.role == 'admin' %}
     <label>پرامپت اصلی برنامه (فقط ادمین)</label>
-    <textarea id="mainPrompt" rows="20">{{ settings.get('main_prompt') or default_prompt }}</textarea>
-    <p class="hint">فهرست فیلدهای فعال و قواعد مرتبط به‌صورت پویا اعمال می‌شوند و بر متن سفارشی اولویت دارند.</p>
+    <div class="field-selection-actions">
+      <button type="button" class="secondary tiny-button" id="resetPromptBtn">بازگشت به پرامپت خودکار</button>
+      <span id="promptModeStatus" class="msg"></span>
+      <span id="promptSyncStatus" class="msg"></span>
+    </div>
+    <textarea id="mainPrompt" rows="24">{{ prompt_editor_text }}</textarea>
+    <p class="hint">
+      متن با پارامترهای فعال و فهرست کاروان‌ها همگام می‌شود. بخش‌های بین
+      AI_ID_OCR_DEFAULT_BEGIN/END و AI_ID_OCR_RUNTIME_BEGIN/END خودکار هستند.
+      دستور سفارشی را بیرون این بخش‌ها بنویسید؛ با تغییر checkboxها حفظ می‌شود.
+    </p>
     {% endif %}
 
     <label>مسیر فایل اکسل خروجی</label>
@@ -255,7 +264,11 @@ const PROVIDERS_INFO = {
   {% endfor %}
 };
 const INITIAL_MODEL_PRIORITY = {{ settings.get('model_priority', []) | tojson }};
-const DEFAULT_MAIN_PROMPT = {{ default_prompt | tojson }};
+{% if user.role == 'admin' %}
+let promptIsAutomatic = {{ prompt_is_automatic | tojson }};
+let promptRefreshSequence = 0;
+let promptRefreshTimer = null;
+{% endif %}
 
 function populatePriorityModels(priorityIndex, selectedModel = '') {
   const providerSelect = document.querySelector(`.priority-provider[data-priority="${priorityIndex}"]`);
@@ -365,10 +378,8 @@ function serializeSettingsForm() {
     excel_path: document.getElementById('excelPath').value,
   };
   {% if user.role == 'admin' %}
-  const promptValue = document.getElementById('mainPrompt').value;
-  settings.main_prompt = promptValue.trim() === DEFAULT_MAIN_PROMPT.trim()
-    ? ''
-    : promptValue;
+  settings.main_prompt = document.getElementById('mainPrompt').value;
+  settings.main_prompt_is_automatic = promptIsAutomatic;
   {% endif %}
   return settings;
 }
@@ -392,11 +403,93 @@ function updateActiveFieldCount() {
   countBox.classList.toggle('field-count-empty', count === 0);
 }
 
+function selectedExtractionFields() {
+  return [...document.querySelectorAll(
+    '.extraction-field-checkbox:checked'
+  )].map(checkbox => checkbox.value);
+}
+
+{% if user.role == 'admin' %}
+function updatePromptModeStatus() {
+  document.getElementById('promptModeStatus').textContent =
+    promptIsAutomatic ? 'حالت: خودکار' : 'حالت: سفارشی';
+}
+
+async function refreshPromptPreview() {
+  const sequence = ++promptRefreshSequence;
+  const activeFields = selectedExtractionFields();
+  const status = document.getElementById('promptSyncStatus');
+  if (activeFields.length === 0) {
+    status.textContent = 'برای بازسازی پرامپت حداقل یک پارامتر را فعال کنید.';
+    return;
+  }
+
+  status.textContent = 'در حال همگام‌سازی پرامپت...';
+  let data;
+  try {
+    data = await apiFetch('/api/prompt_preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        active_extraction_fields: activeFields,
+        caravan_names: document.getElementById('caravanNames').value
+          .split(/\r?\n/)
+          .map(value => value.trim())
+          .filter(Boolean),
+        main_prompt: document.getElementById('mainPrompt').value,
+        main_prompt_is_automatic: promptIsAutomatic,
+      }),
+    });
+  } catch (error) {
+    if (sequence === promptRefreshSequence) {
+      status.textContent = 'ارتباط با برنامه برای همگام‌سازی پرامپت ناموفق بود.';
+    }
+    return;
+  }
+  if (sequence !== promptRefreshSequence) return;
+  if (!data.ok) {
+    status.textContent = 'خطا در همگام‌سازی: ' + (data.error || 'خطای نامشخص');
+    return;
+  }
+  document.getElementById('mainPrompt').value = data.prompt;
+  status.textContent = 'پرامپت با پارامترهای فعال همگام شد.';
+  updatePromptModeStatus();
+  checkSettingsChanged();
+}
+
+function schedulePromptPreviewRefresh() {
+  window.clearTimeout(promptRefreshTimer);
+  promptRefreshTimer = window.setTimeout(refreshPromptPreview, 180);
+}
+
+document.getElementById('mainPrompt').addEventListener('input', () => {
+  ++promptRefreshSequence;
+  window.clearTimeout(promptRefreshTimer);
+  promptIsAutomatic = false;
+  updatePromptModeStatus();
+});
+document.getElementById('resetPromptBtn').onclick = () => {
+  promptIsAutomatic = true;
+  updatePromptModeStatus();
+  refreshPromptPreview();
+};
+document.querySelectorAll('.extraction-field-checkbox').forEach(checkbox => {
+  checkbox.addEventListener('change', refreshPromptPreview);
+});
+document.getElementById('caravanNames').addEventListener(
+  'input',
+  schedulePromptPreviewRefresh
+);
+updatePromptModeStatus();
+{% endif %}
+
 function setAllExtractionFields(checked) {
   document.querySelectorAll('.extraction-field-checkbox').forEach(checkbox => {
     checkbox.checked = checked;
   });
   checkSettingsChanged();
+  {% if user.role == 'admin' %}
+  refreshPromptPreview();
+  {% endif %}
 }
 
 document.getElementById('selectAllFieldsBtn').onclick = () => {

@@ -96,6 +96,44 @@ class CommonTests(unittest.TestCase):
             ["image_id", "first_name", "mobile_number"],
         )
 
+    def test_prompt_preview_rebuilds_dynamic_block_and_keeps_custom_text(self):
+        original = common.build_system_prompt(
+            "",
+            ["کاروان الف"],
+            active_fields=["first_name", "group_name"],
+            include_editor_markers=True,
+        )
+        self.assertIn("group_name", original)
+        self.assertIn("کاروان الف", original)
+
+        custom_base = (
+            common.strip_runtime_prompt(original)
+            + "\nCUSTOM ADMIN INSTRUCTION"
+        )
+        rebuilt = common.build_system_prompt(
+            custom_base,
+            [],
+            active_fields=["mobile_number"],
+            include_editor_markers=True,
+        )
+        self.assertIn("CUSTOM ADMIN INSTRUCTION", rebuilt)
+        self.assertIn("mobile_number", rebuilt)
+        self.assertNotIn("group_name", rebuilt)
+        self.assertNotIn("کاروان الف", rebuilt)
+        self.assertEqual(rebuilt.count(common.DEFAULT_PROMPT_BEGIN), 1)
+        self.assertEqual(rebuilt.count(common.DEFAULT_PROMPT_END), 1)
+        self.assertEqual(rebuilt.count(common.RUNTIME_PROMPT_BEGIN), 1)
+        self.assertEqual(rebuilt.count(common.RUNTIME_PROMPT_END), 1)
+        model_prompt = common.build_system_prompt(
+            custom_base,
+            [],
+            active_fields=["mobile_number"],
+        )
+        self.assertNotIn(common.DEFAULT_PROMPT_BEGIN, model_prompt)
+        self.assertNotIn(common.DEFAULT_PROMPT_END, model_prompt)
+        self.assertNotIn(common.RUNTIME_PROMPT_BEGIN, model_prompt)
+        self.assertNotIn(common.RUNTIME_PROMPT_END, model_prompt)
+
     def test_disabled_fields_are_marked_without_reading_model_values(self):
         raw = valid_raw("img_1")
         record = common.postprocess_record(
@@ -173,6 +211,48 @@ class CommonTests(unittest.TestCase):
                 images,
                 caravan_names=["کاروان الف"],
             )
+
+
+class PromptPreviewApiTests(unittest.TestCase):
+    def test_admin_preview_updates_fields_and_preserves_custom_text(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session["username"] = "admin"
+            session["role"] = "admin"
+            session["csrf_token"] = "test-token"
+
+        original = common.build_system_prompt(
+            "",
+            ["کاروان الف"],
+            active_fields=["first_name", "group_name"],
+            include_editor_markers=True,
+        )
+        custom_prompt = (
+            common.strip_runtime_prompt(original)
+            + "\nCUSTOM ADMIN INSTRUCTION"
+        )
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ):
+            response = client.post(
+                "/api/prompt_preview",
+                json={
+                    "active_extraction_fields": ["mobile_number"],
+                    "caravan_names": [],
+                    "main_prompt": custom_prompt,
+                    "main_prompt_is_automatic": False,
+                },
+                headers={"X-CSRF-Token": "test-token"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        prompt = response.get_json()["prompt"]
+        self.assertIn("CUSTOM ADMIN INSTRUCTION", prompt)
+        self.assertIn("mobile_number", prompt)
+        self.assertNotIn("group_name", prompt)
+        self.assertNotIn("کاروان الف", prompt)
 
 
 class ImagePreprocessorTests(unittest.TestCase):
