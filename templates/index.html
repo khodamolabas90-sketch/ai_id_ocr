@@ -2,52 +2,134 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>استخراج اطلاعات هویتی از عکس با هوش مصنوعی</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-<div class="container">
-  <div class="top-nav">
-    <div>
+<body class="app-body dashboard-page">
+<div class="container app-shell">
+  <header class="app-header">
+    <a class="brand-lockup" href="/" aria-label="صفحه اصلی AI ID OCR">
+      <span class="brand-mark">
+        <svg class="ui-icon brand-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-sparkles"></use>
+        </svg>
+      </span>
+      <span>
+        <strong>AI ID OCR</strong>
+        <small>سامانه هوشمند پردازش مدارک</small>
+      </span>
+    </a>
+    <nav class="app-nav" aria-label="دسترسی سریع">
       {% if 'view_people' in user.permissions %}
-      <a class="button-link secondary" href="/view/people" target="_blank"
-         rel="noopener">جدول افراد</a>
+      <a class="nav-link" href="/view/people" target="_blank" rel="noopener">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-table"></use>
+        </svg>
+        جدول افراد
+      </a>
       {% endif %}
       {% if 'view_summary' in user.permissions %}
-      <a class="button-link secondary" href="/view/summary" target="_blank"
-         rel="noopener">خلاصه گروه‌ها</a>
+      <a class="nav-link" href="/view/summary" target="_blank" rel="noopener">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-chart"></use>
+        </svg>
+        خلاصه گروه‌ها
+      </a>
       {% endif %}
       {% if 'view_model_log' in user.permissions %}
-      <a class="button-link secondary" href="/view/model-log" target="_blank"
-         rel="noopener">لاگ تبادل مدل</a>
+      <a class="nav-link" href="/view/model-log" target="_blank" rel="noopener">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-terminal"></use>
+        </svg>
+        لاگ مدل
+      </a>
       {% endif %}
       {% if 'manage_users' in user.permissions or 'manage_roles' in user.permissions %}
-      <a class="button-link secondary" href="/admin/users">کاربران و نقش‌ها</a>
+      <a class="nav-link" href="/admin/users">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-user-cog"></use>
+        </svg>
+        کاربران و نقش‌ها
+      </a>
       {% endif %}
+    </nav>
+    <div class="header-actions">
+      <span class="user-badge">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-user"></use>
+        </svg>
+        {{ user.username }} — {{ user.role_label }}
+      </span>
+      <a class="icon-button" href="/account" aria-label="حساب کاربری"
+         title="حساب کاربری">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-user"></use>
+        </svg>
+      </a>
+      <button type="button" class="icon-button danger-ghost" id="logoutBtn"
+              aria-label="خروج از سامانه" title="خروج">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-log-out"></use>
+        </svg>
+      </button>
     </div>
-    <div>
-      <span class="user-badge">{{ user.username }} — {{ user.role_label }}</span>
-      <a class="button-link secondary" href="/account">حساب کاربری</a>
-      <button type="button" class="danger" id="logoutBtn">خروج</button>
-    </div>
-  </div>
+  </header>
 
-  <h1>استخراج اطلاعات هویتی از عکس (OCR چند-پرووایدری)</h1>
+  <section class="dashboard-hero">
+    <div class="hero-copy">
+      <span class="eyebrow">پنل عملیات OCR</span>
+      <h1>استخراج دقیق اطلاعات هویتی، از تصویر تا Excel</h1>
+      <p>
+        تصاویر مدارک را بهینه کنید، با مدل‌های اولویت‌بندی‌شده بخوانید و
+        نتیجه را همراه با توکن، هزینه و متادیتای کامل مدیریت کنید.
+      </p>
+      <div class="hero-chips" aria-label="ویژگی‌های سامانه">
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-shield"></use></svg>اجرای محلی و امن</span>
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-table"></use></svg>خروجی ساختاریافته Excel</span>
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-wallet"></use></svg>کنترل توکن و هزینه</span>
+      </div>
+    </div>
+    <div class="hero-visual" aria-hidden="true">
+      <span class="hero-orbit orbit-one"></span>
+      <span class="hero-orbit orbit-two"></span>
+      <span class="hero-document">
+        <svg class="ui-icon"><use href="/static/icons.svg#icon-sparkles"></use></svg>
+      </span>
+    </div>
+  </section>
 
   {% if 'manage_settings' in user.permissions %}
-  <section class="card">
-    <h2>۱. تنظیمات هوش مصنوعی و پردازش</h2>
+  <section class="card section-card">
+    <div class="section-heading">
+      <span class="section-icon">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-settings"></use>
+        </svg>
+      </span>
+      <div>
+        <span class="section-kicker">گام اول</span>
+        <h2>تنظیمات هوش مصنوعی و پردازش</h2>
+        <p>مدل‌ها، بودجه و کیفیت پردازش را متناسب با نیاز خود تنظیم کنید.</p>
+      </div>
+    </div>
 
     {% set model_priorities = settings.get('model_priority', []) %}
-    <h3>اولویت مدل‌ها (حداکثر سه مدل)</h3>
+    <div class="subsection-heading">
+      <h3>اولویت مدل‌ها</h3>
+      <span class="status-chip">حداکثر سه مدل</span>
+    </div>
     <p class="hint">هر اولویت مدل مستقل دارد؛ می‌توانید یک سرویس مثل Gemini را چند بار با مدل‌های متفاوت انتخاب کنید.</p>
     <p class="hint">پیشنهاد کم‌هزینه برای OCR: Gemini 3.1 Flash‑Lite در اولویت اول و یک مدل قوی‌تر فقط به‌عنوان fallback.</p>
     <div class="priority-grid">
       {% for priority_index in range(3) %}
       {% set selected_priority = model_priorities[priority_index] if priority_index < model_priorities|length else {} %}
       <div class="priority-card">
-        <label>اولویت {{ priority_index + 1 }} — سرویس</label>
-        <select class="priority-provider" data-priority="{{ priority_index }}">
+        <label for="priorityProvider_{{ priority_index }}">اولویت {{ priority_index + 1 }} — سرویس</label>
+        <select id="priorityProvider_{{ priority_index }}"
+                class="priority-provider"
+                data-priority="{{ priority_index }}">
           <option value="">بدون مدل</option>
           {% for p in providers %}
           <option value="{{ p.id }}"
@@ -56,18 +138,29 @@
           </option>
           {% endfor %}
         </select>
-        <label>مدل همین اولویت</label>
-        <select class="priority-model-select" data-priority="{{ priority_index }}"></select>
-        <input type="text" class="priority-model-custom"
+        <label for="priorityModel_{{ priority_index }}">مدل همین اولویت</label>
+        <select id="priorityModel_{{ priority_index }}"
+                class="priority-model-select"
+                data-priority="{{ priority_index }}"></select>
+        <input type="text"
+               class="priority-model-custom hidden"
                data-priority="{{ priority_index }}"
-               placeholder="نام دقیق مدل" style="display:none; margin-top:6px;">
+               aria-label="نام مدل سفارشی برای اولویت {{ priority_index + 1 }}"
+               placeholder="نام دقیق مدل">
       </div>
       {% endfor %}
     </div>
 
+    <div class="subsection-heading provider-heading">
+      <h3>اتصال سرویس‌ها و کنترل بودجه</h3>
+    </div>
+    <div class="provider-grid">
     {% for p in providers %}
     <div class="provider-block" id="providerBlock_{{ p.id }}">
-      <h3>{{ p.label }}</h3>
+      <div class="provider-title">
+        <span class="provider-dot provider-dot-{{ p.id }}"></span>
+        <h3>{{ p.label }}</h3>
+      </div>
       <label>کلید API — {{ p.label }}</label>
       <input type="password" class="provider-api-key" data-provider="{{ p.id }}"
              value="" autocomplete="new-password"
@@ -85,14 +178,16 @@
         </label>
         <div class="two-column-fields">
           <div>
-            <label>ماندهٔ اولیه (USD)</label>
-            <input type="number" min="0" step="0.01"
+            <label for="budgetStarting_{{ p.id }}">ماندهٔ اولیه (USD)</label>
+            <input id="budgetStarting_{{ p.id }}"
+                   type="number" min="0" step="0.01"
                    class="budget-starting" data-provider="{{ p.id }}"
                    value="{{ provider_budget.get('starting_balance_usd', 0) }}">
           </div>
           <div>
-            <label>حداقل مانده برای توقف (USD)</label>
-            <input type="number" min="0" step="0.01"
+            <label for="budgetMinimum_{{ p.id }}">حداقل مانده برای توقف (USD)</label>
+            <input id="budgetMinimum_{{ p.id }}"
+                   type="number" min="0" step="0.01"
                    class="budget-minimum" data-provider="{{ p.id }}"
                    value="{{ provider_budget.get('minimum_balance_usd', 0) }}">
           </div>
@@ -104,45 +199,75 @@
       </div>
     </div>
     {% endfor %}
+    </div>
 
-    <label>تعداد عکس در هر درخواست (Batch Size)</label>
-    <input type="number" id="batchSize" min="1" max="20" value="{{ settings.batch_size }}">
+    <div class="subsection-heading">
+      <h3>کارایی، کیفیت و محدودیت‌ها</h3>
+    </div>
+    <div class="settings-fields-grid">
+      <div class="form-field">
+        <label for="batchSize">تعداد عکس در هر درخواست</label>
+        <input type="number" id="batchSize" min="1" max="20" value="{{ settings.batch_size }}">
+        <small>Batch Size از ۱ تا ۲۰</small>
+      </div>
+      <div class="form-field">
+        <label for="parallelWorkers">دسته‌های هم‌زمان</label>
+        <input type="number" id="parallelWorkers" min="1" max="10" value="{{ settings.get('parallel_workers', 3) }}">
+        <small>تعداد پردازش‌های موازی</small>
+      </div>
+      <div class="form-field">
+        <label for="requestTimeout">مهلت پاسخ هر درخواست</label>
+        <input type="number" id="requestTimeout" min="20" max="600" value="{{ settings.get('request_timeout_seconds', 120) }}">
+        <small>بر حسب ثانیه</small>
+      </div>
+      <div class="form-field">
+        <label for="maxAttempts">تلاش برای هر مدل</label>
+        <input type="number" id="maxAttempts" min="1" max="10" value="{{ settings.get('max_attempts_per_model', settings.get('max_retries', 4)) }}">
+        <small>فقط برای خطاهای گذرای شبکه یا سرور</small>
+      </div>
+      <div class="form-field">
+        <label for="maxImageSizeMb">سقف حجم تصویر</label>
+        <input type="number" id="maxImageSizeMb" min="0.05" max="20" step="0.05" value="{{ settings.get('max_image_size_mb', 1.5) }}">
+        <small>مگابایت؛ با حفظ بیشترین کیفیت ممکن</small>
+      </div>
+      <div class="form-field">
+        <label for="geminiMediaResolution">رزولوشن تصویر Gemini</label>
+        <select id="geminiMediaResolution">
+          <option value="low" {% if settings.get('gemini_media_resolution') == 'low' %}selected{% endif %}>Low — کم‌هزینه</option>
+          <option value="medium" {% if settings.get('gemini_media_resolution', 'medium') == 'medium' %}selected{% endif %}>Medium — متعادل و پیشنهادی</option>
+          <option value="high" {% if settings.get('gemini_media_resolution') == 'high' %}selected{% endif %}>High — دست‌خط دشوار</option>
+        </select>
+        <small>تعادل میان دقت و هزینه</small>
+      </div>
+      <div class="form-field">
+        <label for="maxOutputTokensPerImage">سقف توکن خروجی هر عکس</label>
+        <input type="number" id="maxOutputTokensPerImage" min="256" max="2048"
+               value="{{ settings.get('max_output_tokens_per_image', 512) }}">
+        <small>پیشنهاد: ۵۱۲ توکن</small>
+      </div>
+    </div>
 
-    <label>تعداد دسته‌های همزمان (پردازش موازی)</label>
-    <input type="number" id="parallelWorkers" min="1" max="10" value="{{ settings.get('parallel_workers', 3) }}">
-
-    <label>حداکثر زمان انتظار برای پاسخ هر درخواست (ثانیه)</label>
-    <input type="number" id="requestTimeout" min="20" max="600" value="{{ settings.get('request_timeout_seconds', 120) }}">
-
-    <label>حداکثر تعداد تلاش برای هر مدل</label>
-    <input type="number" id="maxAttempts" min="1" max="10" value="{{ settings.get('max_attempts_per_model', settings.get('max_retries', 4)) }}">
-    <p class="hint">فقط خطاهای گذرای شبکه/سرور دوباره تلاش می‌شوند؛ خطاهای دائمی، پاسخ نامعتبر و اتمام اعتبار تکرار نمی‌شوند تا هزینه اضافه ایجاد نشود.</p>
-
-    <label>حداکثر حجم هر عکس پیش از ارسال (مگابایت)</label>
-    <input type="number" id="maxImageSizeMb" min="0.05" max="20" step="0.05" value="{{ settings.get('max_image_size_mb', 1.5) }}">
-    <p class="hint">تمام فرمت‌ها، از جمله HEIC/HEIF، مستقیم در پوشهٔ _ai_id_ocr_jpeg به JPEG دیسکی تبدیل می‌شوند و با بیشترین کیفیت ممکن زیر این سقف قرار می‌گیرند.</p>
-
-    <label>رزولوشن تصویر در Gemini</label>
-    <select id="geminiMediaResolution">
-      <option value="low" {% if settings.get('gemini_media_resolution') == 'low' %}selected{% endif %}>Low — کم‌هزینه‌تر، مناسب تصاویر بسیار واضح</option>
-      <option value="medium" {% if settings.get('gemini_media_resolution', 'medium') == 'medium' %}selected{% endif %}>Medium — تعادل پیشنهادی OCR/هزینه</option>
-      <option value="high" {% if settings.get('gemini_media_resolution') == 'high' %}selected{% endif %}>High — دقیق‌تر برای دست‌خط دشوار، پرهزینه‌تر</option>
-    </select>
-
-    <label>حداکثر توکن خروجی به‌ازای هر عکس</label>
-    <input type="number" id="maxOutputTokensPerImage" min="256" max="2048"
-           value="{{ settings.get('max_output_tokens_per_image', 512) }}">
-    <p class="hint">سقف نهایی متناسب با تعداد عکس‌های دسته محاسبه می‌شود. مقدار پیشنهادی ۵۱۲ مانع خروجی/Thinking بسیار طولانی می‌شود.</p>
-
-    <h3>پارامترهای مورد نیاز استخراج</h3>
+    <div class="subsection-heading">
+      <h3>پارامترهای مورد نیاز استخراج</h3>
+      <span class="status-chip" id="activeFieldCount"></span>
+    </div>
     <p class="hint">
       فقط فیلدهای علامت‌خورده در پرامپت و JSON Schema مدل قرار می‌گیرند.
       مقدار فیلدهای خاموش در جدول افراد «غیرفعال» ثبت می‌شود.
     </p>
     <div class="field-selection-actions">
-      <button type="button" class="secondary tiny-button" id="selectAllFieldsBtn">فعال‌سازی همه</button>
-      <button type="button" class="secondary tiny-button" id="clearAllFieldsBtn">غیرفعال‌سازی همه</button>
-      <span id="activeFieldCount" class="msg"></span>
+      <button type="button" class="secondary subtle tiny-button" id="selectAllFieldsBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-check"></use>
+        </svg>
+        فعال‌سازی همه
+      </button>
+      <button type="button" class="secondary subtle tiny-button" id="clearAllFieldsBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-x"></use>
+        </svg>
+        غیرفعال‌سازی همه
+      </button>
     </div>
     <div class="extraction-fields-grid">
       {% set active_fields = settings.get('active_extraction_fields', []) %}
@@ -168,10 +293,16 @@
     {% if 'edit_main_prompt' in user.permissions %}
     <label>پرامپت اصلی برنامه (فقط ادمین)</label>
     <div class="field-selection-actions">
-      <button type="button" class="secondary tiny-button" id="resetPromptBtn">بازگشت به پرامپت خودکار</button>
+      <button type="button" class="secondary subtle tiny-button" id="resetPromptBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-rotate-ccw"></use>
+        </svg>
+        بازگشت به پرامپت خودکار
+      </button>
       <span id="promptModeStatus" class="msg"></span>
       <span id="promptSyncStatus" class="msg"></span>
     </div>
+    <label for="mainPrompt">متن پرامپت اصلی</label>
     <textarea id="mainPrompt" rows="24">{{ prompt_editor_text }}</textarea>
     <p class="hint">
       متن با پارامترهای فعال و فهرست کاروان‌ها همگام می‌شود. بخش‌های بین
@@ -180,23 +311,50 @@
     </p>
     {% endif %}
 
-    <label>مسیر فایل اکسل خروجی</label>
+    <label for="excelPath">مسیر فایل اکسل خروجی</label>
     <div class="row-with-btn">
       <input type="text" id="excelPath" value="{{ settings.excel_path }}">
-      <button type="button" class="secondary" id="browseExcelBtn">انتخاب مسیر...</button>
+      <button type="button" class="secondary subtle" id="browseExcelBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-folder"></use>
+        </svg>
+        انتخاب مسیر
+      </button>
     </div>
 
-    <button id="saveSettingsBtn" disabled>ذخیره تنظیمات</button>
+    <div class="form-actions">
+    <button id="saveSettingsBtn" disabled>
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-save"></use>
+      </svg>
+      ذخیره تنظیمات
+    </button>
     {% if 'run_ocr' in user.permissions %}
-    <button type="button" class="secondary" id="validateModelsBtn">بررسی کلیدها، مدل‌ها و شارژ</button>
+    <button type="button" class="secondary subtle" id="validateModelsBtn">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-shield"></use>
+      </svg>
+      بررسی کلیدها، مدل‌ها و شارژ
+    </button>
     {% endif %}
     {% if 'view_api_balance' in user.permissions %}
-    <button type="button" class="secondary" id="refreshBalanceBtn">به‌روزرسانی برآورد مانده</button>
+    <button type="button" class="secondary subtle" id="refreshBalanceBtn">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-refresh"></use>
+      </svg>
+      به‌روزرسانی مانده
+    </button>
     {% endif %}
     {% if 'reset_settings' in user.permissions %}
-    <button type="button" class="danger" id="resetSettingsBtn">بازگشت همه تنظیمات به پیش‌فرض</button>
+    <button type="button" class="danger ghost-danger" id="resetSettingsBtn">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-rotate-ccw"></use>
+      </svg>
+      بازگشت به پیش‌فرض
+    </button>
     {% endif %}
     <span id="saveMsg" class="msg"></span>
+    </div>
     <div id="validationMsg" class="validation-msg"></div>
     <p class="hint">
       ماندهٔ نمایش‌داده‌شده از مقدار اولیه منهای usage ثبت‌شده در همین نصب
@@ -206,16 +364,27 @@
   {% endif %}
 
   {% if 'view_api_balance' in user.permissions %}
-  <section class="card">
+  <section class="card section-card">
     <div class="log-header">
-      <div>
+      <div class="section-heading compact-heading">
+        <span class="section-icon wallet-icon">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-wallet"></use>
+          </svg>
+        </span>
+        <div>
+        <span class="section-kicker">کنترل هزینه</span>
         <h2>برآورد مصرف و مانده API</h2>
         <p class="hint">
           این اعداد از توکن‌های گزارش‌شده توسط پاسخ‌ها محاسبه شده‌اند و
           ماندهٔ زندهٔ پنل Billing نیستند.
         </p>
+        </div>
       </div>
-      <button type="button" class="secondary" id="refreshBalanceOverviewBtn">
+      <button type="button" class="secondary subtle" id="refreshBalanceOverviewBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-refresh"></use>
+        </svg>
         به‌روزرسانی
       </button>
     </div>
@@ -258,13 +427,27 @@
   {% endif %}
 
   {% if 'run_ocr' in user.permissions %}
-  <section class="card">
-    <h2>۲. اجرای پردازش</h2>
+  <section class="card section-card execution-card">
+    <div class="section-heading">
+      <span class="section-icon play-icon">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-play"></use>
+        </svg>
+      </span>
+      <div>
+        <span class="section-kicker">گام دوم</span>
+        <h2>اجرای پردازش</h2>
+        <p>پوشه تصاویر را انتخاب کنید و وضعیت هر مرحله را زنده ببینید.</p>
+      </div>
+    </div>
 
     {% if 'view_network' in user.permissions %}
     <div class="network-status-row">
       <div class="network-info-box" id="networkInfoBox">در حال دریافت اطلاعات اتصال اینترنت...</div>
-      <button type="button" class="secondary" id="refreshNetworkBtn">
+      <button type="button" class="secondary subtle" id="refreshNetworkBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-refresh"></use>
+        </svg>
         به‌روزرسانی اتصال
       </button>
     </div>
@@ -273,13 +456,30 @@
     <label>مسیر پوشه‌ی عکس‌ها</label>
     <div class="row-with-btn">
       <input type="text" id="folderPath" value="{{ settings.last_folder }}" placeholder="مثال: C:\Users\Name\Photos">
-      <button type="button" class="secondary" id="browseFolderBtn">انتخاب پوشه...</button>
+      <button type="button" class="secondary subtle" id="browseFolderBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-folder"></use>
+        </svg>
+        انتخاب پوشه
+      </button>
     </div>
 
-    <button id="startBtn">شروع پردازش</button>
-    <button id="cancelBtn" disabled class="danger">توقف فوری</button>
+    <div class="form-actions processing-actions">
+      <button id="startBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-play"></use>
+        </svg>
+        شروع پردازش
+      </button>
+      <button id="cancelBtn" disabled class="danger">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-x"></use>
+        </svg>
+        توقف فوری
+      </button>
+    </div>
 
-    <div id="progressWrap" style="display:none;">
+    <div id="progressWrap" class="progress-panel hidden">
       <div class="progress-header">
         <div class="spinner" id="spinner"></div>
         <div class="progress-bar-bg">
@@ -295,11 +495,26 @@
   {% endif %}
 
   {% if 'view_system_log' in user.permissions %}
-  <section class="card">
+  <section class="card section-card log-card">
     <div class="log-header">
-      <h2>۳. لاگ سیستم</h2>
+      <div class="section-heading compact-heading">
+        <span class="section-icon terminal-icon">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-terminal"></use>
+          </svg>
+        </span>
+        <div>
+          <span class="section-kicker">گام سوم</span>
+          <h2>لاگ سیستم</h2>
+        </div>
+      </div>
       {% if 'clear_system_log' in user.permissions %}
-      <button type="button" class="secondary" id="clearLogBtn">پاک کردن لاگ</button>
+      <button type="button" class="secondary subtle" id="clearLogBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-broom"></use>
+        </svg>
+        پاک کردن لاگ
+      </button>
       {% endif %}
     </div>
     <pre id="systemLog" class="system-log"></pre>
@@ -314,9 +529,20 @@
 
 {% if 'run_ocr' in user.permissions %}
 <!-- مودال تصمیم‌گیری برای عکس‌های تکراری -->
-<div id="dupModalOverlay" class="modal-overlay" style="display:none;">
-  <div class="modal-box">
-    <h3>عکس‌های تکراری پیدا شد</h3>
+<div id="dupModalOverlay" class="modal-overlay hidden">
+  <div class="modal-box" role="dialog" aria-modal="true"
+       aria-labelledby="duplicateDialogTitle">
+    <div class="section-heading compact-heading">
+      <span class="section-icon warning-icon">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-alert"></use>
+        </svg>
+      </span>
+      <div>
+        <h3 id="duplicateDialogTitle">عکس‌های تکراری پیدا شد</h3>
+        <p>برای هر مورد تصمیم بگیرید دوباره پردازش شود یا نادیده گرفته شود.</p>
+      </div>
+    </div>
     <p>این عکس‌ها قبلا در فایل اکسل ثبت شده‌اند. اطلاعات فعلی هرکدام را ببینید
        و مشخص کنید دوباره پردازش شود یا رد شود.</p>
 
@@ -335,19 +561,33 @@
         <option value="ocr_status">وضعیت OCR</option>
       </select>
       <input type="text" id="dupFilterQuery" placeholder="عبارت فیلتر...">
-      <button type="button" id="dupClearFilter" class="secondary">پاک کردن فیلتر</button>
+      <button type="button" id="dupClearFilter" class="secondary subtle">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-x"></use>
+        </svg>
+        پاک کردن فیلتر
+      </button>
     </div>
     <div class="bulk-actions">
-      <button type="button" id="dupAllReprocess" class="secondary">پردازش دوباره موارد فیلترشده</button>
-      <button type="button" id="dupAllSkip" class="secondary">رد کردن موارد فیلترشده</button>
+      <button type="button" id="dupAllReprocess" class="secondary subtle">
+        پردازش دوباره موارد فیلترشده
+      </button>
+      <button type="button" id="dupAllSkip" class="secondary subtle">
+        رد کردن موارد فیلترشده
+      </button>
       <span id="dupVisibleCount" class="msg"></span>
     </div>
 
     <div id="dupList" class="dup-list"></div>
 
     <div class="modal-actions">
-      <button type="button" id="dupConfirmBtn">تایید و شروع پردازش</button>
-      <button type="button" id="dupCancelBtn" class="secondary">انصراف</button>
+      <button type="button" id="dupConfirmBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-play"></use>
+        </svg>
+        تایید و شروع پردازش
+      </button>
+      <button type="button" id="dupCancelBtn" class="secondary subtle">انصراف</button>
     </div>
   </div>
 </div>
@@ -476,7 +716,7 @@ function populatePriorityModels(priorityIndex, selectedModel = '') {
   customInput.value = '';
   if (!info) {
     modelSelect.disabled = true;
-    customInput.style.display = 'none';
+    customInput.classList.add('hidden');
     return;
   }
 
@@ -495,11 +735,11 @@ function populatePriorityModels(priorityIndex, selectedModel = '') {
   const wanted = selectedModel || info.default_model;
   if (info.known_models.includes(wanted)) {
     modelSelect.value = wanted;
-    customInput.style.display = 'none';
+    customInput.classList.add('hidden');
   } else {
     modelSelect.value = '__custom__';
     customInput.value = wanted;
-    customInput.style.display = 'block';
+    customInput.classList.remove('hidden');
   }
 }
 
@@ -517,7 +757,9 @@ function initPrioritySelectors() {
       checkSettingsChanged();
     });
     modelSelect.addEventListener('change', () => {
-      customInput.style.display = modelSelect.value === '__custom__' ? 'block' : 'none';
+      customInput.classList.toggle(
+        'hidden', modelSelect.value !== '__custom__'
+      );
       if (modelSelect.value !== '__custom__') customInput.value = '';
       checkSettingsChanged();
     });
@@ -880,7 +1122,7 @@ function showDupModal(duplicates) {
   document.getElementById('dupFilterField').value = 'all';
   document.getElementById('dupFilterQuery').value = '';
   applyDuplicateFilter();
-  document.getElementById('dupModalOverlay').style.display = 'flex';
+  document.getElementById('dupModalOverlay').classList.remove('hidden');
 }
 
 function duplicateSearchText(item, field) {
@@ -899,7 +1141,7 @@ function applyDuplicateFilter() {
     const item = currentDuplicates[Number(row.dataset.index)];
     const matches = !query || String(duplicateSearchText(item, field))
       .toLocaleLowerCase('fa').includes(query);
-    row.style.display = matches ? '' : 'none';
+    row.classList.toggle('is-hidden', !matches);
     if (matches) visible += 1;
   });
   document.getElementById('dupVisibleCount').textContent =
@@ -915,16 +1157,20 @@ document.getElementById('dupClearFilter').onclick = () => {
 };
 document.getElementById('dupAllReprocess').onclick = () => {
   document.querySelectorAll('.dup-row').forEach(row => {
-    if (row.style.display !== 'none') row.querySelector('input[value=reprocess]').checked = true;
+    if (!row.classList.contains('is-hidden')) {
+      row.querySelector('input[value=reprocess]').checked = true;
+    }
   });
 };
 document.getElementById('dupAllSkip').onclick = () => {
   document.querySelectorAll('.dup-row').forEach(row => {
-    if (row.style.display !== 'none') row.querySelector('input[value=skip]').checked = true;
+    if (!row.classList.contains('is-hidden')) {
+      row.querySelector('input[value=skip]').checked = true;
+    }
   });
 };
 document.getElementById('dupCancelBtn').onclick = () => {
-  document.getElementById('dupModalOverlay').style.display = 'none';
+  document.getElementById('dupModalOverlay').classList.add('hidden');
   pendingFolderPath = null;
 };
 document.getElementById('dupConfirmBtn').onclick = async () => {
@@ -934,7 +1180,7 @@ document.getElementById('dupConfirmBtn').onclick = async () => {
     const checked = row.querySelector('input:checked');
     decisions[filename] = checked ? checked.value : 'skip';
   });
-  document.getElementById('dupModalOverlay').style.display = 'none';
+  document.getElementById('dupModalOverlay').classList.add('hidden');
   await startJob(pendingFolderPath, decisions);
   pendingFolderPath = null;
 };
@@ -957,7 +1203,7 @@ async function startJob(folderPath, decisions) {
 }
 
 function beginPollingUI() {
-  document.getElementById('progressWrap').style.display = 'block';
+  document.getElementById('progressWrap').classList.remove('hidden');
   document.getElementById('startBtn').disabled = true;
   document.getElementById('cancelBtn').disabled = false;
   if (pollTimer) clearInterval(pollTimer);
@@ -993,7 +1239,7 @@ async function pollStatus() {
     clearInterval(pollTimer);
     document.getElementById('startBtn').disabled = false;
     document.getElementById('cancelBtn').disabled = true;
-    document.getElementById('spinner').style.display = 'none';
+    document.getElementById('spinner').classList.add('hidden');
     if (data.error) {
       document.getElementById('errorMsg').textContent = data.error;
     } else {
@@ -1003,7 +1249,7 @@ async function pollStatus() {
       }
     }
   } else {
-    document.getElementById('spinner').style.display = 'inline-block';
+    document.getElementById('spinner').classList.remove('hidden');
   }
 }
 

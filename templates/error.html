@@ -2,15 +2,28 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>خطا</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="auth-page">
 <div class="auth-container">
-  <div class="card auth-card">
+  <div class="card auth-card error-card">
+    <span class="auth-icon error-auth-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-alert"></use>
+      </svg>
+    </span>
+    <span class="eyebrow">خطای سامانه</span>
     <h1>خطای {{ code }}</h1>
     <p>{{ message }}</p>
-    <a href="/"><button type="button">بازگشت به صفحه اصلی</button></a>
+    <a class="button-link primary auth-submit" href="/">
+      بازگشت به صفحه اصلی
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-chevron-right"></use>
+      </svg>
+    </a>
   </div>
 </div>
 </body>

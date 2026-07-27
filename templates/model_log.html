@@ -2,22 +2,64 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>لاگ تبادل با مدل‌ها</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-<div class="container wide">
-  <div class="log-header">
+<body class="app-body model-log-page">
+<div class="container wide app-shell log-shell">
+  <header class="app-header">
+    <a class="brand-lockup" href="/">
+      <span class="brand-mark">
+        <svg class="ui-icon brand-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-sparkles"></use>
+        </svg>
+      </span>
+      <span><strong>AI ID OCR</strong><small>پایش تبادل مدل</small></span>
+    </a>
+    <a class="button-link ghost" href="/">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-chevron-right"></use>
+      </svg>
+      بازگشت
+    </a>
+  </header>
+  <section class="page-hero compact-page-hero log-page-hero">
+    <span class="page-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-terminal"></use>
+      </svg>
+    </span>
     <div>
+      <span class="eyebrow">پایش زنده</span>
       <h1>لاگ درخواست‌ها و پاسخ‌های مدل</h1>
       <p class="hint">آبی = Request، سبز = Response موفق، قرمز = Response خطادار. توکن ورودی/خروجی/کش/Thinking هر پاسخ، هرجا API اعلام کند، نمایش داده می‌شود.</p>
     </div>
-    <div>
-      <button type="button" class="secondary" id="pauseBtn">توقف بروزرسانی</button>
-      <button type="button" class="danger" id="clearBtn">پاک کردن</button>
+    <div class="log-page-actions">
+      <button type="button" class="secondary subtle" id="pauseBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-pause"></use>
+        </svg>
+        توقف بروزرسانی
+      </button>
+      <button type="button" class="danger ghost-danger" id="clearBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-broom"></use>
+        </svg>
+        پاک کردن
+      </button>
+    </div>
+  </section>
+  <div id="exchangeLog" class="exchange-log">
+    <div class="log-empty-state" id="logEmptyState">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-terminal"></use>
+      </svg>
+      <strong>در انتظار اولین تبادل</strong>
+      <span>درخواست‌ها و پاسخ‌های مدل به‌صورت زنده در این بخش ظاهر می‌شوند.</span>
     </div>
   </div>
-  <div id="exchangeLog" class="exchange-log"></div>
 </div>
 
 <script nonce="{{ csp_nonce }}">
@@ -27,6 +69,8 @@ let paused = false;
 
 function appendEvent(event) {
   const wrap = document.getElementById('exchangeLog');
+  const emptyState = document.getElementById('logEmptyState');
+  if (emptyState) emptyState.remove();
   const card = document.createElement('article');
   card.className = `exchange-event ${event.direction} ${event.status === 'error' ? 'exchange-error' : ''}`;
 
@@ -95,7 +139,14 @@ document.getElementById('clearBtn').onclick = async () => {
     headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
     body: '{}'
   });
-  document.getElementById('exchangeLog').innerHTML = '';
+  document.getElementById('exchangeLog').innerHTML = `
+    <div class="log-empty-state" id="logEmptyState">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-terminal"></use>
+      </svg>
+      <strong>لاگ پاک شد</strong>
+      <span>رویدادهای جدید در این بخش نمایش داده می‌شوند.</span>
+    </div>`;
   lastId = 0;
 };
 

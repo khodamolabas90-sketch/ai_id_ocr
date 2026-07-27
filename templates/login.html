@@ -2,19 +2,62 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>ورود به سامانه</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="auth-page">
 <div class="auth-container">
-  <div class="card auth-card">
-    <h1>ورود به سامانه</h1>
-    <label>نام کاربری</label>
-    <input type="text" id="username" autofocus>
-    <label>رمز عبور</label>
-    <input type="password" id="password">
-    <button id="loginBtn">ورود</button>
-    <p id="errorMsg" class="error"></p>
+  <div class="auth-layout">
+    <section class="auth-showcase" aria-hidden="true">
+      <span class="brand-mark auth-brand-mark">
+        <svg class="ui-icon brand-icon">
+          <use href="/static/icons.svg#icon-sparkles"></use>
+        </svg>
+      </span>
+      <span class="eyebrow">AI ID OCR</span>
+      <h2>از تصویر مدرک تا داده‌ی قابل اعتماد</h2>
+      <p>پردازش سریع، کنترل‌شده و امن اطلاعات هویتی و سفر.</p>
+      <div class="auth-feature-list">
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-shield"></use></svg>اجرای محلی و امن</span>
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-sparkles"></use></svg>پشتیبانی از چند مدل هوش مصنوعی</span>
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-table"></use></svg>خروجی دقیق و قابل ویرایش</span>
+      </div>
+    </section>
+    <div class="card auth-card">
+      <div class="auth-heading">
+        <span class="auth-icon">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-lock"></use>
+          </svg>
+        </span>
+        <span class="eyebrow">ورود امن</span>
+        <h1>خوش آمدید</h1>
+        <p>برای ادامه، اطلاعات حساب خود را وارد کنید.</p>
+      </div>
+    <label for="username">نام کاربری</label>
+    <div class="input-with-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-user"></use>
+      </svg>
+      <input type="text" id="username" autocomplete="username" autofocus>
+    </div>
+    <label for="password">رمز عبور</label>
+    <div class="input-with-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-key"></use>
+      </svg>
+      <input type="password" id="password" autocomplete="current-password">
+    </div>
+    <button id="loginBtn" class="auth-submit">
+      ورود به سامانه
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-chevron-right"></use>
+      </svg>
+    </button>
+    <p id="errorMsg" class="error" aria-live="polite"></p>
+    </div>
   </div>
 </div>
 <script nonce="{{ csp_nonce }}">

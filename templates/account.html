@@ -2,23 +2,65 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>حساب کاربری</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-<div class="container">
-  <div class="top-nav">
-    <a href="/">&rarr; بازگشت</a>
-  </div>
-  <h1>حساب کاربری: {{ user.username }} — {{ user.role_label }}</h1>
-  <section class="card">
-    <h2>تغییر رمز عبور</h2>
-    <label>رمز عبور فعلی</label>
-    <input type="password" id="currentPassword">
-    <label>رمز عبور جدید (حداقل ۸ کاراکتر)</label>
-    <input type="password" id="newPassword">
-    <button id="changeBtn">تغییر رمز عبور</button>
-    <p id="msg"></p>
+<body class="app-body account-page">
+<div class="container account-shell">
+  <header class="app-header">
+    <a class="brand-lockup" href="/">
+      <span class="brand-mark">
+        <svg class="ui-icon brand-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-sparkles"></use>
+        </svg>
+      </span>
+      <span><strong>AI ID OCR</strong><small>تنظیمات حساب</small></span>
+    </a>
+    <a class="button-link ghost" href="/">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-chevron-right"></use>
+      </svg>
+      بازگشت
+    </a>
+  </header>
+  <section class="page-hero compact-page-hero">
+    <span class="page-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-user"></use>
+      </svg>
+    </span>
+    <div>
+      <span class="eyebrow">{{ user.role_label }}</span>
+      <h1>{{ user.username }}</h1>
+      <p>رمز عبور حساب خود را به‌صورت امن بروزرسانی کنید.</p>
+    </div>
+  </section>
+  <section class="card section-card account-card">
+    <div class="section-heading compact-heading">
+      <span class="section-icon">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-lock"></use>
+        </svg>
+      </span>
+      <div>
+        <h2>تغییر رمز عبور</h2>
+        <p>رمز جدید باید حداقل هشت نویسه داشته باشد.</p>
+      </div>
+    </div>
+    <label for="currentPassword">رمز عبور فعلی</label>
+    <input type="password" id="currentPassword" autocomplete="current-password">
+    <label for="newPassword">رمز عبور جدید</label>
+    <input type="password" id="newPassword" minlength="8"
+           autocomplete="new-password">
+    <button id="changeBtn">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-key"></use>
+      </svg>
+      ذخیره رمز جدید
+    </button>
+    <p id="msg" aria-live="polite"></p>
   </section>
 </div>
 <script nonce="{{ csp_nonce }}">

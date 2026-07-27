@@ -3,21 +3,67 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>مدیریت کاربران و نقش‌ها</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-<div class="container wide">
-  <div class="top-nav">
-    <a href="/">&rarr; بازگشت به صفحه اصلی</a>
-    <span class="user-badge">{{ user.username }} — {{ user.role_label }}</span>
-  </div>
-  <h1>مدیریت کاربران و نقش‌ها</h1>
+<body class="app-body admin-page">
+<div class="container wide app-shell">
+  <header class="app-header">
+    <a class="brand-lockup" href="/">
+      <span class="brand-mark">
+        <svg class="ui-icon brand-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-sparkles"></use>
+        </svg>
+      </span>
+      <span>
+        <strong>AI ID OCR</strong>
+        <small>سامانه هوشمند پردازش مدارک</small>
+      </span>
+    </a>
+    <div class="header-actions">
+      <span class="user-badge">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-user"></use>
+        </svg>
+        {{ user.username }} — {{ user.role_label }}
+      </span>
+      <a class="button-link ghost" href="/">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-chevron-right"></use>
+        </svg>
+        بازگشت
+      </a>
+    </div>
+  </header>
+
+  <section class="page-hero compact-page-hero">
+    <span class="page-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-user-cog"></use>
+      </svg>
+    </span>
+    <div>
+      <span class="eyebrow">مدیریت دسترسی</span>
+      <h1>کاربران و نقش‌ها</h1>
+      <p>حساب‌های کاربری، نقش‌ها و مجوزهای جزئی سامانه را در یک محل مدیریت کنید.</p>
+    </div>
+  </section>
 
   <div class="admin-grid">
     {% if 'manage_users' in user.permissions %}
-    <section class="card">
-      <h2>افزودن کاربر</h2>
+    <section class="card section-card">
+      <div class="section-heading compact-heading">
+        <span class="section-icon">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-user-plus"></use>
+          </svg>
+        </span>
+        <div>
+          <h2>افزودن کاربر</h2>
+          <p>یک حساب جدید با نقش مشخص ایجاد کنید.</p>
+        </div>
+      </div>
       <label for="newUsername">نام کاربری</label>
       <input type="text" id="newUsername" maxlength="64" autocomplete="off">
       <label for="newUserPassword">رمز عبور (حداقل ۸ نویسه)</label>
@@ -29,14 +75,29 @@
         <option value="{{ role.key }}">{{ role.label }}</option>
         {% endfor %}
       </select>
-      <button id="createUserBtn">ایجاد کاربر</button>
+      <button id="createUserBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-user-plus"></use>
+        </svg>
+        ایجاد کاربر
+      </button>
       <p id="createMsg" class="inline-status" aria-live="polite"></p>
     </section>
     {% endif %}
 
     {% if 'manage_roles' in user.permissions %}
-    <section class="card">
-      <h2>تعریف نقش جدید</h2>
+    <section class="card section-card">
+      <div class="section-heading compact-heading">
+        <span class="section-icon role-icon">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-shield"></use>
+          </svg>
+        </span>
+        <div>
+          <h2>تعریف نقش جدید</h2>
+          <p>یک نقش سفارشی با مجوزهای دقیق بسازید.</p>
+        </div>
+      </div>
       <label for="newRoleKey">شناسه انگلیسی نقش</label>
       <input type="text" id="newRoleKey" maxlength="32"
              placeholder="مثال: reviewer" dir="ltr">
@@ -51,15 +112,30 @@
         </label>
         {% endfor %}
       </div>
-      <button id="createRoleBtn">ایجاد نقش</button>
+      <button id="createRoleBtn">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-shield"></use>
+        </svg>
+        ایجاد نقش
+      </button>
       <p id="roleCreateMsg" class="inline-status" aria-live="polite"></p>
     </section>
     {% endif %}
   </div>
 
   {% if 'manage_users' in user.permissions %}
-  <section class="card">
-    <h2>کاربران ثبت‌شده</h2>
+  <section class="card section-card">
+    <div class="section-heading compact-heading">
+      <span class="section-icon">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-users"></use>
+        </svg>
+      </span>
+      <div>
+        <h2>کاربران ثبت‌شده</h2>
+        <p>نقش، رمز عبور یا وضعیت حساب هر کاربر را مدیریت کنید.</p>
+      </div>
+    </div>
     <div class="responsive-table">
       <table class="simple-table" id="usersTable">
         <thead>
@@ -87,13 +163,22 @@
             <td>{{ item.created_at }}</td>
             <td class="compact-actions">
               <button type="button" class="secondary tiny-button saveRoleBtn">
+                <svg class="ui-icon" aria-hidden="true">
+                  <use href="/static/icons.svg#icon-save"></use>
+                </svg>
                 ذخیره نقش
               </button>
-              <button type="button" class="secondary tiny-button resetPassBtn">
+              <button type="button" class="secondary subtle tiny-button resetPassBtn">
+                <svg class="ui-icon" aria-hidden="true">
+                  <use href="/static/icons.svg#icon-key"></use>
+                </svg>
                 بازنشانی رمز
               </button>
               {% if item.username != user.username %}
               <button type="button" class="danger tiny-button deleteUserBtn">
+                <svg class="ui-icon" aria-hidden="true">
+                  <use href="/static/icons.svg#icon-trash"></use>
+                </svg>
                 حذف
               </button>
               {% endif %}
@@ -107,8 +192,18 @@
   {% endif %}
 
   {% if 'manage_roles' in user.permissions %}
-  <section class="card">
-    <h2>مجوزهای نقش‌ها</h2>
+  <section class="card section-card">
+    <div class="section-heading compact-heading">
+      <span class="section-icon role-icon">
+        <svg class="ui-icon" aria-hidden="true">
+          <use href="/static/icons.svg#icon-shield"></use>
+        </svg>
+      </span>
+      <div>
+        <h2>مجوزهای نقش‌ها</h2>
+        <p>دسترسی هر نقش را با جزئیات و بدون نیاز به تغییر کد تنظیم کنید.</p>
+      </div>
+    </div>
     <p class="hint">
       تغییر مجوز بلافاصله روی نشست‌های فعال همان نقش اعمال می‌شود. نقش‌های
       پیش‌فرض قابل حذف نیستند؛ مجوزهای حیاتی مدیریت ادمین نیز حفظ می‌شوند.
@@ -136,10 +231,18 @@
         </div>
         <div class="compact-actions">
           <button type="button" class="saveRoleDefinitionBtn">
+            <svg class="ui-icon" aria-hidden="true">
+              <use href="/static/icons.svg#icon-save"></use>
+            </svg>
             ذخیره مجوزها
           </button>
           {% if not role.built_in %}
-          <button type="button" class="danger deleteRoleBtn">حذف نقش</button>
+          <button type="button" class="danger deleteRoleBtn">
+            <svg class="ui-icon" aria-hidden="true">
+              <use href="/static/icons.svg#icon-trash"></use>
+            </svg>
+            حذف نقش
+          </button>
           {% endif %}
           <span class="role-editor-message inline-status" aria-live="polite"></span>
         </div>

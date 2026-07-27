@@ -2,23 +2,71 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
 <title>راه‌اندازی اولیه سامانه</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="auth-page">
 <div class="auth-container">
-  <div class="card auth-card">
-    <h1>راه‌اندازی اولیه سامانه</h1>
-    <p>این اولین اجرای برنامه است. لطفا یک حساب کاربری «ادمین» بسازید. این
-       کاربر دسترسی کامل به سامانه از جمله مدیریت سایر کاربران را خواهد داشت.</p>
-    <label>نام کاربری ادمین</label>
-    <input type="text" id="username" autofocus>
-    <label>رمز عبور (حداقل ۸ کاراکتر)</label>
-    <input type="password" id="password">
-    <label>تکرار رمز عبور</label>
-    <input type="password" id="password2">
-    <button id="setupBtn">ایجاد حساب ادمین و ورود</button>
-    <p id="errorMsg" class="error"></p>
+  <div class="auth-layout setup-layout">
+    <section class="auth-showcase" aria-hidden="true">
+      <span class="brand-mark auth-brand-mark">
+        <svg class="ui-icon brand-icon">
+          <use href="/static/icons.svg#icon-sparkles"></use>
+        </svg>
+      </span>
+      <span class="eyebrow">شروع سریع</span>
+      <h2>سامانه را در چند لحظه آماده کنید</h2>
+      <p>این حساب، مدیر اصلی سامانه و مسئول تعریف کاربران و نقش‌ها خواهد بود.</p>
+      <div class="auth-feature-list">
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-shield"></use></svg>مدیریت کامل دسترسی‌ها</span>
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-settings"></use></svg>پیکربندی مدل‌ها و هزینه</span>
+        <span><svg class="ui-icon"><use href="/static/icons.svg#icon-users"></use></svg>تعریف کاربران و نقش‌ها</span>
+      </div>
+    </section>
+    <div class="card auth-card">
+      <div class="auth-heading">
+        <span class="auth-icon">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-user-plus"></use>
+          </svg>
+        </span>
+        <span class="eyebrow">اولین اجرا</span>
+        <h1>ساخت حساب مدیر</h1>
+        <p>اطلاعات حساب ادمین اصلی را وارد کنید.</p>
+      </div>
+    <label for="username">نام کاربری ادمین</label>
+    <div class="input-with-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-user"></use>
+      </svg>
+      <input type="text" id="username" autocomplete="username" autofocus>
+    </div>
+    <label for="password">رمز عبور</label>
+    <div class="input-with-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-key"></use>
+      </svg>
+      <input type="password" id="password" minlength="8"
+             autocomplete="new-password" placeholder="حداقل ۸ نویسه">
+    </div>
+    <label for="password2">تکرار رمز عبور</label>
+    <div class="input-with-icon">
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-check"></use>
+      </svg>
+      <input type="password" id="password2" minlength="8"
+             autocomplete="new-password">
+    </div>
+    <button id="setupBtn" class="auth-submit">
+      ایجاد حساب و ورود
+      <svg class="ui-icon" aria-hidden="true">
+        <use href="/static/icons.svg#icon-chevron-right"></use>
+      </svg>
+    </button>
+    <p id="errorMsg" class="error" aria-live="polite"></p>
+    </div>
   </div>
 </div>
 <script nonce="{{ csp_nonce }}">

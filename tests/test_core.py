@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -1126,6 +1128,48 @@ class RoleManagerTests(unittest.TestCase):
             role_manager.ROLES_PATH = old_path
 
 
+class TableFilterJavascriptTests(unittest.TestCase):
+    def test_persian_search_and_empty_selection_filter_rows_correctly(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js برای تست منطق مستقل فیلتر در دسترس نیست")
+        project_root = os.path.dirname(os.path.dirname(__file__))
+        asset_path = os.path.join(
+            project_root, "static", "table_filters.js"
+        )
+        script = f"""
+const assert = require('assert');
+const filters = require({json.dumps(asset_path)});
+const rows = [
+  {{cells: ['علی', '۱۲۳۴', 'تهران']}},
+  {{cells: ['علي', '5678', 'قم']}},
+  {{cells: ['زهرا', '', 'مشهد']}},
+];
+assert.strictEqual(filters.normalizeSearchText('ك ي ۱۲٣'), 'ک ی 123');
+assert.strictEqual(filters.uniqueValues(rows, 0).length, 2);
+const aliKey = filters.filterKey('علی');
+assert.strictEqual(
+  filters.filterRows(rows, {{0: new Set([aliKey])}}, '').length,
+  2
+);
+assert.strictEqual(
+  filters.filterRows(rows, {{}}, '۱۲۳۴').length,
+  1
+);
+assert.strictEqual(
+  filters.filterRows(rows, {{0: new Set()}}, '').length,
+  0
+);
+"""
+        result = subprocess.run(
+            [node, "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class SecurityRegressionTests(unittest.TestCase):
     @staticmethod
     def _signed_in_client(role="admin", csrf_token="test-token"):
@@ -1237,6 +1281,9 @@ class SecurityRegressionTests(unittest.TestCase):
         people_html = people.get_data(as_text=True)
         self.assertIn("event.shiftKey", people_html)
         self.assertIn('id="bulkDeleteBtn"', people_html)
+        self.assertIn("/static/table_filters.js", people_html)
+        self.assertIn('id="activeFilterBar"', people_html)
+        self.assertIn("Set خالی یک فیلتر معتبر است", people_html)
 
 
 if __name__ == "__main__":
