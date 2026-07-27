@@ -2,128 +2,296 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
-<title>مدیریت کاربران</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مدیریت کاربران و نقش‌ها</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="container">
+<div class="container wide">
   <div class="top-nav">
-    <a href="/">&rarr; بازگشت</a>
+    <a href="/">&rarr; بازگشت به صفحه اصلی</a>
+    <span class="user-badge">{{ user.username }} — {{ user.role_label }}</span>
   </div>
-  <h1>مدیریت کاربران</h1>
+  <h1>مدیریت کاربران و نقش‌ها</h1>
 
-  <section class="card">
-    <h2>افزودن کاربر جدید</h2>
-    <label>نام کاربری</label>
-    <input type="text" id="newUsername">
-    <label>رمز عبور (حداقل ۸ کاراکتر)</label>
-    <input type="password" id="newUserPassword">
-    <label>نقش</label>
-    <select id="newUserRole">
-      {% for r in roles %}
-      <option value="{{ r }}">{{ role_labels[r] }}</option>
-      {% endfor %}
-    </select>
-    <button id="createUserBtn">ایجاد کاربر</button>
-    <p id="createMsg"></p>
-  </section>
-
-  <section class="card">
-    <h2>لیست کاربران</h2>
-    <table class="simple-table" id="usersTable">
-      <thead>
-        <tr><th>نام کاربری</th><th>نقش</th><th>تاریخ ایجاد</th><th>عملیات</th></tr>
-      </thead>
-      <tbody>
-        {% for u in users_list %}
-        <tr data-username="{{ u.username }}">
-          <td>{{ u.username }}</td>
-          <td>
-            <select class="roleSelect">
-              {% for r in roles %}
-              <option value="{{ r }}" {% if r == u.role %}selected{% endif %}>{{ role_labels[r] }}</option>
-              {% endfor %}
-            </select>
-          </td>
-          <td>{{ u.created_at }}</td>
-          <td>
-            <button type="button" class="secondary saveRoleBtn">ذخیره نقش</button>
-            <button type="button" class="secondary resetPassBtn">بازنشانی رمز</button>
-            {% if u.username != user.username %}
-            <button type="button" class="danger deleteUserBtn">حذف</button>
-            {% endif %}
-          </td>
-        </tr>
+  <div class="admin-grid">
+    {% if 'manage_users' in user.permissions %}
+    <section class="card">
+      <h2>افزودن کاربر</h2>
+      <label for="newUsername">نام کاربری</label>
+      <input type="text" id="newUsername" maxlength="64" autocomplete="off">
+      <label for="newUserPassword">رمز عبور (حداقل ۸ نویسه)</label>
+      <input type="password" id="newUserPassword" minlength="8"
+             autocomplete="new-password">
+      <label for="newUserRole">نقش</label>
+      <select id="newUserRole">
+        {% for role in roles %}
+        <option value="{{ role.key }}">{{ role.label }}</option>
         {% endfor %}
-      </tbody>
-    </table>
+      </select>
+      <button id="createUserBtn">ایجاد کاربر</button>
+      <p id="createMsg" class="inline-status" aria-live="polite"></p>
+    </section>
+    {% endif %}
+
+    {% if 'manage_roles' in user.permissions %}
+    <section class="card">
+      <h2>تعریف نقش جدید</h2>
+      <label for="newRoleKey">شناسه انگلیسی نقش</label>
+      <input type="text" id="newRoleKey" maxlength="32"
+             placeholder="مثال: reviewer" dir="ltr">
+      <label for="newRoleLabel">عنوان نمایشی</label>
+      <input type="text" id="newRoleLabel" maxlength="64"
+             placeholder="مثال: بازبین">
+      <div class="permission-grid" id="newRolePermissions">
+        {% for permission in permission_definitions %}
+        <label class="permission-option">
+          <input type="checkbox" value="{{ permission.key }}">
+          <span>{{ permission.label }}<small>{{ permission.group }}</small></span>
+        </label>
+        {% endfor %}
+      </div>
+      <button id="createRoleBtn">ایجاد نقش</button>
+      <p id="roleCreateMsg" class="inline-status" aria-live="polite"></p>
+    </section>
+    {% endif %}
+  </div>
+
+  {% if 'manage_users' in user.permissions %}
+  <section class="card">
+    <h2>کاربران ثبت‌شده</h2>
+    <div class="responsive-table">
+      <table class="simple-table" id="usersTable">
+        <thead>
+          <tr>
+            <th>نام کاربری</th>
+            <th>نقش</th>
+            <th>تاریخ ایجاد</th>
+            <th>عملیات</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in users_list %}
+          <tr data-username="{{ item.username }}">
+            <td>{{ item.username }}</td>
+            <td>
+              <select class="roleSelect" aria-label="نقش {{ item.username }}">
+                {% for role in roles %}
+                <option value="{{ role.key }}"
+                  {% if role.key == item.role %}selected{% endif %}>
+                  {{ role.label }}
+                </option>
+                {% endfor %}
+              </select>
+            </td>
+            <td>{{ item.created_at }}</td>
+            <td class="compact-actions">
+              <button type="button" class="secondary tiny-button saveRoleBtn">
+                ذخیره نقش
+              </button>
+              <button type="button" class="secondary tiny-button resetPassBtn">
+                بازنشانی رمز
+              </button>
+              {% if item.username != user.username %}
+              <button type="button" class="danger tiny-button deleteUserBtn">
+                حذف
+              </button>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </section>
+  {% endif %}
+
+  {% if 'manage_roles' in user.permissions %}
+  <section class="card">
+    <h2>مجوزهای نقش‌ها</h2>
+    <p class="hint">
+      تغییر مجوز بلافاصله روی نشست‌های فعال همان نقش اعمال می‌شود. نقش‌های
+      پیش‌فرض قابل حذف نیستند؛ مجوزهای حیاتی مدیریت ادمین نیز حفظ می‌شوند.
+    </p>
+    <div class="role-editor-list">
+      {% for role in roles %}
+      <article class="role-editor" data-role-key="{{ role.key }}">
+        <div class="role-editor-header">
+          <div>
+            <strong>{{ role.key }}</strong>
+            {% if role.built_in %}<span class="tag">پیش‌فرض</span>{% endif %}
+          </div>
+          <input class="role-label-input" type="text" maxlength="64"
+                 value="{{ role.label }}" aria-label="عنوان نقش {{ role.key }}">
+        </div>
+        <div class="permission-grid">
+          {% for permission in permission_definitions %}
+          <label class="permission-option">
+            <input type="checkbox" class="role-permission"
+                   value="{{ permission.key }}"
+                   {% if permission.key in role.permissions %}checked{% endif %}>
+            <span>{{ permission.label }}<small>{{ permission.group }}</small></span>
+          </label>
+          {% endfor %}
+        </div>
+        <div class="compact-actions">
+          <button type="button" class="saveRoleDefinitionBtn">
+            ذخیره مجوزها
+          </button>
+          {% if not role.built_in %}
+          <button type="button" class="danger deleteRoleBtn">حذف نقش</button>
+          {% endif %}
+          <span class="role-editor-message inline-status" aria-live="polite"></span>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
 </div>
 
-<script>
-const csrfToken = "{{ csrf_token }}";
+<script nonce="{{ csp_nonce }}">
+const csrfToken = {{ csrf_token | tojson }};
 
-async function apiCall(url, method, body) {
-  const res = await fetch(url, {
+async function apiCall(url, method = 'GET', body = undefined) {
+  const response = await fetch(url, {
     method,
-    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
-    body: body ? JSON.stringify(body) : undefined,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return res.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (_) {
+    data = {ok: false, error: 'پاسخ نامعتبر از برنامه دریافت شد.'};
+  }
+  if (!response.ok && data.ok !== false) data.ok = false;
+  return data;
 }
 
-document.getElementById('createUserBtn').onclick = async () => {
+{% if 'manage_users' in user.permissions %}
+document.getElementById('createUserBtn').addEventListener('click', async () => {
+  const message = document.getElementById('createMsg');
   const data = await apiCall('/api/users', 'POST', {
     username: document.getElementById('newUsername').value,
     password: document.getElementById('newUserPassword').value,
     role: document.getElementById('newUserRole').value,
   });
-  const msg = document.getElementById('createMsg');
   if (data.ok) {
-    location.reload();
+    window.location.reload();
   } else {
-    msg.className = 'error';
-    msg.textContent = data.error;
+    message.className = 'inline-status error';
+    message.textContent = data.error || 'ایجاد کاربر ناموفق بود.';
   }
-};
+});
 
-document.querySelectorAll('.saveRoleBtn').forEach(btn => {
-  btn.onclick = async () => {
-    const row = btn.closest('tr');
-    const username = row.getAttribute('data-username');
+document.querySelectorAll('.saveRoleBtn').forEach(button => {
+  button.addEventListener('click', async () => {
+    const row = button.closest('tr');
+    const username = row.dataset.username;
     const role = row.querySelector('.roleSelect').value;
-    const data = await apiCall(`/api/users/${encodeURIComponent(username)}/role`, 'POST', {role});
-    alert(data.ok ? 'نقش بروزرسانی شد.' : data.error);
-    if (data.ok) location.reload();
-  };
+    const data = await apiCall(
+      `/api/users/${encodeURIComponent(username)}/role`,
+      'POST',
+      {role}
+    );
+    window.alert(data.ok ? 'نقش کاربر بروزرسانی شد.' : data.error);
+    if (data.ok) window.location.reload();
+  });
 });
 
-document.querySelectorAll('.resetPassBtn').forEach(btn => {
-  btn.onclick = async () => {
-    const row = btn.closest('tr');
-    const username = row.getAttribute('data-username');
-    const newPass = prompt(`رمز عبور جدید برای «${username}» (حداقل ۸ کاراکتر):`);
-    if (!newPass) return;
-    const data = await apiCall(`/api/users/${encodeURIComponent(username)}/reset_password`, 'POST', {new_password: newPass});
-    alert(data.ok ? 'رمز عبور بازنشانی شد.' : data.error);
-  };
+document.querySelectorAll('.resetPassBtn').forEach(button => {
+  button.addEventListener('click', async () => {
+    const username = button.closest('tr').dataset.username;
+    const password = window.prompt(
+      `رمز عبور جدید برای «${username}» (حداقل ۸ نویسه):`
+    );
+    if (!password) return;
+    const data = await apiCall(
+      `/api/users/${encodeURIComponent(username)}/reset_password`,
+      'POST',
+      {new_password: password}
+    );
+    window.alert(data.ok ? 'رمز عبور بازنشانی شد.' : data.error);
+  });
 });
 
-document.querySelectorAll('.deleteUserBtn').forEach(btn => {
-  btn.onclick = async () => {
-    const row = btn.closest('tr');
-    const username = row.getAttribute('data-username');
-    if (!confirm(`کاربر «${username}» حذف شود؟`)) return;
-    const data = await apiCall(`/api/users/${encodeURIComponent(username)}`, 'DELETE');
-    if (data.ok) {
-      row.remove();
-    } else {
-      alert(data.error);
-    }
-  };
+document.querySelectorAll('.deleteUserBtn').forEach(button => {
+  button.addEventListener('click', async () => {
+    const row = button.closest('tr');
+    const username = row.dataset.username;
+    if (!window.confirm(`کاربر «${username}» حذف شود؟`)) return;
+    const data = await apiCall(
+      `/api/users/${encodeURIComponent(username)}`,
+      'DELETE',
+      {}
+    );
+    if (data.ok) row.remove();
+    else window.alert(data.error || 'حذف کاربر ناموفق بود.');
+  });
 });
+{% endif %}
+
+{% if 'manage_roles' in user.permissions %}
+function selectedPermissions(container) {
+  return [...container.querySelectorAll('input[type=checkbox]:checked')]
+    .map(input => input.value);
+}
+
+document.getElementById('createRoleBtn').addEventListener('click', async () => {
+  const message = document.getElementById('roleCreateMsg');
+  const data = await apiCall('/api/roles', 'POST', {
+    key: document.getElementById('newRoleKey').value,
+    label: document.getElementById('newRoleLabel').value,
+    permissions: selectedPermissions(
+      document.getElementById('newRolePermissions')
+    ),
+  });
+  if (data.ok) window.location.reload();
+  else {
+    message.className = 'inline-status error';
+    message.textContent = data.error || 'ایجاد نقش ناموفق بود.';
+  }
+});
+
+document.querySelectorAll('.saveRoleDefinitionBtn').forEach(button => {
+  button.addEventListener('click', async () => {
+    const editor = button.closest('.role-editor');
+    const message = editor.querySelector('.role-editor-message');
+    const data = await apiCall(
+      `/api/roles/${encodeURIComponent(editor.dataset.roleKey)}`,
+      'PATCH',
+      {
+        label: editor.querySelector('.role-label-input').value,
+        permissions: selectedPermissions(editor),
+      }
+    );
+    message.className = data.ok
+      ? 'role-editor-message inline-status success'
+      : 'role-editor-message inline-status error';
+    message.textContent = data.ok ? data.message : data.error;
+    if (data.ok) window.setTimeout(() => window.location.reload(), 500);
+  });
+});
+
+document.querySelectorAll('.deleteRoleBtn').forEach(button => {
+  button.addEventListener('click', async () => {
+    const editor = button.closest('.role-editor');
+    const roleKey = editor.dataset.roleKey;
+    if (!window.confirm(`نقش «${roleKey}» برای همیشه حذف شود؟`)) return;
+    const data = await apiCall(
+      `/api/roles/${encodeURIComponent(roleKey)}`,
+      'DELETE',
+      {}
+    );
+    if (data.ok) window.location.reload();
+    else window.alert(data.error || 'حذف نقش ناموفق بود.');
+  });
+});
+{% endif %}
 </script>
 </body>
 </html>

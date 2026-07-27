@@ -1,8 +1,14 @@
 __pycache__/
 llm_providers/__pycache__/
+.venv/
+.test-venv/
+.pytest_cache/
+.ruff_cache/
 app.log
-database.xlsx
+*.xlsx
+~$*.xlsx
 settings.json
 users.json
-database1.xlsx
-~$database1.xlsx
+roles.json
+usage_ledger.json
+_ai_id_ocr_jpeg/

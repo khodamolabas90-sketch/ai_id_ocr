@@ -1,4 +1,8 @@
 """رجیستری پرووایدرها، اعتبارسنجی پیش‌پرواز و زنجیرهٔ fallback مدل‌ها."""
+import threading
+
+import billing_tracker
+
 from . import anthropic_provider, common, gemini_provider, openai_provider
 
 PROVIDERS = {
@@ -30,8 +34,20 @@ class ConfigurationError(Exception):
 
 
 class AllProvidersFailed(Exception):
-    def __init__(self, failures):
+    def __init__(
+        self,
+        failures,
+        *,
+        usage_summary=None,
+        cost_usd=None,
+        cost_complete=True,
+        usage_attempts=0,
+    ):
         self.failures = failures
+        self.usage_summary = billing_tracker.normalize_usage(usage_summary)
+        self.cost_usd = cost_usd
+        self.cost_complete = bool(cost_complete)
+        self.usage_attempts = int(usage_attempts or 0)
         self.raw_response = "\n\n".join(
             f"[{failure['provider']} / {failure['model']}]\n"
             f"{failure.get('raw_response') or failure['error']}"
@@ -168,10 +184,34 @@ def validate_configuration(settings: dict, timeout_seconds: float = 30) -> dict:
             continue
         try:
             entry["module"].validate_credentials(
-                entry["api_key"], entry["model"], timeout_seconds=timeout_seconds
+                entry["api_key"],
+                entry["model"],
+                timeout_seconds=timeout_seconds,
+                runtime_options=settings,
             )
-            message = "کلید معتبر، مدل در دسترس و سهمیهٔ درخواست فعال است."
-            results.append({**base_result, "ok": True, "message": message})
+            budget = billing_tracker.get_provider_status(
+                settings, entry["provider_id"]
+            )
+            if budget["blocked"]:
+                message = (
+                    "آزمون مدل موفق بود، اما پس از ثبت هزینهٔ آزمون، ماندهٔ "
+                    "برآوردی به حد توقف رسید."
+                )
+                results.append({
+                    **base_result,
+                    "ok": False,
+                    "message": message,
+                    "budget": budget,
+                })
+                errors.append(message)
+            else:
+                message = "کلید معتبر، مدل در دسترس و سهمیهٔ درخواست فعال است."
+                results.append({
+                    **base_result,
+                    "ok": True,
+                    "message": message,
+                    "budget": budget,
+                })
         except Exception as exc:
             message = common.validation_error_message(
                 entry["label"], entry["model"], exc
@@ -203,6 +243,49 @@ def run_ocr_batch_with_fallback(settings: dict, images: list, *,
         active_fields=active_fields,
     )
 
+    usage_lock = threading.Lock()
+    accumulated_usage = {
+        key: 0 for key in billing_tracker.USAGE_KEYS
+    }
+    accumulated_cost = 0.0
+    cost_is_complete = True
+    usage_attempts = []
+
+    def capture_usage(
+        provider_id,
+        model,
+        usage,
+        *,
+        elapsed_seconds=None,
+        request_kind="ocr",
+    ):
+        nonlocal accumulated_cost, cost_is_complete
+        entry = billing_tracker.record_usage(
+            provider_id,
+            model,
+            usage,
+            elapsed_seconds=elapsed_seconds,
+            request_kind=request_kind,
+        )
+        normalized = entry["usage"]
+        with usage_lock:
+            for key in billing_tracker.USAGE_KEYS:
+                accumulated_usage[key] += normalized.get(key, 0)
+            if entry["cost_usd"] is None:
+                cost_is_complete = False
+            else:
+                accumulated_cost += float(entry["cost_usd"])
+            usage_attempts.append({
+                "provider": provider_id,
+                "model": model,
+                "usage": normalized,
+                "cost_usd": entry["cost_usd"],
+            })
+        return entry
+
+    runtime_options = dict(settings)
+    runtime_options["_usage_callback"] = capture_usage
+
     failures = []
     for position, entry in enumerate(chain, start=1):
         if cancel_event is not None and cancel_event.is_set():
@@ -221,10 +304,34 @@ def run_ocr_batch_with_fallback(settings: dict, images: list, *,
                 cancel_event=cancel_event,
                 system_prompt=system_prompt,
                 caravan_names=caravan_names,
-                runtime_options=settings,
+                runtime_options=runtime_options,
             )
-            for record in records.values():
+            allocations = billing_tracker.allocate_usage_to_rows(
+                accumulated_usage,
+                accumulated_cost if cost_is_complete else None,
+                len(images),
+            )
+            for index, image in enumerate(images):
+                record = records.get(image.image_id)
+                if record is None:
+                    continue
                 record["model_used"] = f"{entry['provider_id']} / {entry['model']}"
+                allocation = allocations[index] if index < len(allocations) else {}
+                record.update({
+                    "input_tokens": allocation.get("input_tokens", 0),
+                    "output_tokens": allocation.get("output_tokens", 0),
+                    "cache_tokens": allocation.get("cache_tokens", 0),
+                    "cache_write_tokens": allocation.get(
+                        "cache_write_tokens", 0
+                    ),
+                    "thinking_tokens": allocation.get("thinking_tokens", 0),
+                    "total_tokens": allocation.get("total_tokens", 0),
+                    "estimated_cost_usd": (
+                        allocation.get("estimated_cost_usd", "")
+                        if cost_is_complete else ""
+                    ),
+                    "usage_attempts": len(usage_attempts),
+                })
             return records
         except common.OperationCancelled:
             raise
@@ -246,7 +353,13 @@ def run_ocr_batch_with_fallback(settings: dict, images: list, *,
                 f"ناموفق بود؛ {'رفتن به اولویت بعدی' if position < len(chain) else 'اولویت دیگری باقی نمانده'}: {exc}"
             )
 
-    raise AllProvidersFailed(failures)
+    raise AllProvidersFailed(
+        failures,
+        usage_summary=accumulated_usage,
+        cost_usd=accumulated_cost if cost_is_complete else None,
+        cost_complete=cost_is_complete,
+        usage_attempts=len(usage_attempts),
+    )
 
 
 def run_ocr_batch(provider_id: str, api_key: str, model: str, images: list,

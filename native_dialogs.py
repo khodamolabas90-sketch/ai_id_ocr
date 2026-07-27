@@ -8,7 +8,13 @@ import os
 import sys
 import threading
 
+from PIL import Image, UnidentifiedImageError
+
 _dialog_lock = threading.Lock()
+_SAFE_VIEWER_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
+    ".tif", ".tiff", ".heic", ".heif", ".hif",
+}
 
 
 def choose_folder(initial_dir: str = None) -> str:
@@ -51,6 +57,14 @@ def open_with_default_app(path: str):
     absolute_path = os.path.abspath(path)
     if not os.path.isfile(absolute_path):
         raise FileNotFoundError("فایل تصویر پیدا نشد.")
+    extension = os.path.splitext(absolute_path)[1].lower()
+    if extension not in _SAFE_VIEWER_EXTENSIONS:
+        raise ValueError("برای امنیت فقط فایل‌های تصویری قابل بازکردن هستند.")
+    try:
+        with Image.open(absolute_path) as image:
+            image.verify()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise ValueError("فایل انتخاب‌شده یک تصویر معتبر نیست.") from exc
     if sys.platform != "win32":
         raise RuntimeError(
             "باز کردن مستقیم Photo Viewer فقط وقتی برنامه روی ویندوز اجرا شود در دسترس است."

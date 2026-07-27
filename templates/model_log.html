@@ -3,8 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <title>لاگ تبادل با مدل‌ها</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -22,8 +20,8 @@
   <div id="exchangeLog" class="exchange-log"></div>
 </div>
 
-<script>
-const csrfToken = "{{ csrf_token }}";
+<script nonce="{{ csp_nonce }}">
+const csrfToken = {{ csrf_token | tojson }};
 let lastId = 0;
 let paused = false;
 
@@ -58,6 +56,13 @@ function appendEvent(event) {
       badge.textContent = `${label}: ${Number(value || 0).toLocaleString('fa-IR')}`;
       usageBar.appendChild(badge);
     });
+    if (usage.estimated_cost_usd !== undefined &&
+        usage.estimated_cost_usd !== null) {
+      const costBadge = document.createElement('span');
+      costBadge.textContent =
+        `هزینه برآوردی: $${Number(usage.estimated_cost_usd).toFixed(8)}`;
+      usageBar.appendChild(costBadge);
+    }
     card.appendChild(usageBar);
   }
   card.appendChild(body);

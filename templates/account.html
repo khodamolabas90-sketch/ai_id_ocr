@@ -3,8 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <title>حساب کاربری</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -12,7 +10,7 @@
   <div class="top-nav">
     <a href="/">&rarr; بازگشت</a>
   </div>
-  <h1>حساب کاربری: {{ user.username }} ({{ user.role }})</h1>
+  <h1>حساب کاربری: {{ user.username }} — {{ user.role_label }}</h1>
   <section class="card">
     <h2>تغییر رمز عبور</h2>
     <label>رمز عبور فعلی</label>
@@ -23,8 +21,8 @@
     <p id="msg"></p>
   </section>
 </div>
-<script>
-const csrfToken = "{{ csrf_token }}";
+<script nonce="{{ csp_nonce }}">
+const csrfToken = {{ csrf_token | tojson }};
 document.getElementById('changeBtn').onclick = async () => {
   const res = await fetch('/account', {
     method: 'POST',

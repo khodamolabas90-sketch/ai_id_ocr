@@ -11,6 +11,7 @@ import sys
 from copy import deepcopy
 
 import ocr_fields
+from storage_utils import atomic_write_json
 
 
 def get_base_dir():
@@ -63,6 +64,25 @@ DEFAULT_SETTINGS = {
     "gemini_media_resolution": "medium",
     # سقف خروجی متناسب با تعداد تصاویر هر دسته محاسبه می‌شود.
     "max_output_tokens_per_image": 512,
+    # ماندهٔ واقعی در API عمومی مدل‌ها موجود نیست. در صورت فعال‌سازی،
+    # مانده از مقدار اولیه منهای هزینه‌های ثبت‌شده در دفترکل محلی محاسبه می‌شود.
+    "budget_tracking": {
+        "gemini": {
+            "enabled": False,
+            "starting_balance_usd": 0.0,
+            "minimum_balance_usd": 0.0,
+        },
+        "openai": {
+            "enabled": False,
+            "starting_balance_usd": 0.0,
+            "minimum_balance_usd": 0.0,
+        },
+        "anthropic": {
+            "enabled": False,
+            "starting_balance_usd": 0.0,
+            "minimum_balance_usd": 0.0,
+        },
+    },
     # نبود این کلید در تنظیمات نسخه‌های قبلی به معنی فعال بودن همهٔ فیلدهاست.
     "active_extraction_fields": list(ocr_fields.DEFAULT_ACTIVE_FIELDS),
     "caravan_names": [],
@@ -135,9 +155,17 @@ def load_settings():
 def save_settings(new_settings: dict):
     current = load_settings()
     merged = _deep_merge(current, new_settings)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(merged, f, ensure_ascii=False, indent=2)
+    atomic_write_json(CONFIG_PATH, merged)
     return merged
+
+
+def reset_settings():
+    """تنظیمات کاربر را به پیش‌فرض برمی‌گرداند و کلید نشست را حفظ می‌کند."""
+    current = load_settings()
+    defaults = deepcopy(DEFAULT_SETTINGS)
+    defaults["flask_secret_key"] = current.get("flask_secret_key", "")
+    atomic_write_json(CONFIG_PATH, defaults)
+    return defaults
 
 
 def get_or_create_secret_key():

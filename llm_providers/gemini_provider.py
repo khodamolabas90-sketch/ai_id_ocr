@@ -14,6 +14,7 @@ LABEL_FA = "Gemini (Google)"
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 KNOWN_MODELS = [
     "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3.1-pro-preview",
@@ -93,7 +94,12 @@ def _usage_metadata(response_data: dict) -> dict:
     }
 
 
-def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
+def validate_credentials(
+    api_key: str,
+    model: str,
+    timeout_seconds: float = 30,
+    runtime_options=None,
+):
     """با یک درخواست تصویری بسیار کوچک، کلید، سهمیه و دسترسی مدل را می‌آزماید."""
     payload = {
         "contents": [{
@@ -128,6 +134,9 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
         },
         request_kind="preflight",
     )
+    runtime_options = runtime_options or {}
+    common.check_local_budget(runtime_options, PROVIDER_ID, model)
+    started = time.monotonic()
     try:
         response = requests.post(
             _url(api_key, model),
@@ -136,6 +145,13 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
             timeout=(10, timeout_seconds),
         )
     except Exception as exc:
+        common.report_latency(
+            runtime_options,
+            PROVIDER_ID,
+            model,
+            time.monotonic() - started,
+            status="error",
+        )
         safe_exception = common.provider_exception(exc, api_key)
         model_exchange_log.log_response(
             PROVIDER_ID,
@@ -146,6 +162,13 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
         )
         raise safe_exception from exc
     if response.status_code != 200:
+        common.report_latency(
+            runtime_options,
+            PROVIDER_ID,
+            model,
+            time.monotonic() - started,
+            status="error",
+        )
         model_exchange_log.log_response(
             PROVIDER_ID,
             model,
@@ -159,12 +182,24 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
             raw_response=response.text,
         )
     data = response.json()
+    usage = _usage_metadata(data)
+    usage_entry = common.report_usage(
+        runtime_options,
+        PROVIDER_ID,
+        model,
+        usage,
+        elapsed_seconds=time.monotonic() - started,
+        request_kind="preflight",
+    )
     model_exchange_log.log_response(
         PROVIDER_ID,
         model,
         response.text,
         request_kind="preflight",
-        usage=_usage_metadata(data),
+        usage={
+            **usage,
+            "estimated_cost_usd": usage_entry.get("cost_usd"),
+        },
     )
     if not data.get("candidates"):
         raise RuntimeError(f"پاسخ آزمون مدل فاقد candidates بود: {response.text}")
@@ -209,6 +244,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
     )
 
     def _call():
+        common.check_local_budget(runtime_options, PROVIDER_ID, model)
         model_exchange_log.log_request(PROVIDER_ID, model, request_summary)
         started = time.monotonic()
         try:
@@ -219,6 +255,13 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 timeout=(10, timeout_seconds),
             )
         except Exception as exc:
+            common.report_latency(
+                runtime_options,
+                PROVIDER_ID,
+                model,
+                time.monotonic() - started,
+                status="error",
+            )
             safe_exception = common.provider_exception(exc, api_key)
             model_exchange_log.log_response(
                 PROVIDER_ID, model, str(safe_exception), status="error"
@@ -227,6 +270,13 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
 
         elapsed = time.monotonic() - started
         if response.status_code != 200:
+            common.report_latency(
+                runtime_options,
+                PROVIDER_ID,
+                model,
+                elapsed,
+                status="error",
+            )
             model_exchange_log.log_response(
                 PROVIDER_ID, model, response.text, status="error"
             )
@@ -238,8 +288,33 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
 
         try:
             response_data = response.json()
+        except ValueError as exc:
+            raw_dump = response.text
+            common.report_latency(
+                runtime_options,
+                PROVIDER_ID,
+                model,
+                elapsed,
+                status="error",
+            )
+            model_exchange_log.log_response(
+                PROVIDER_ID, model, raw_dump, status="error"
+            )
+            raise common.ModelResponseError(
+                f"خروجی مدل قابل خواندن نبود: {exc}", raw_response=raw_dump
+            ) from exc
+
+        usage = _usage_metadata(response_data)
+        usage_entry = common.report_usage(
+            runtime_options,
+            PROVIDER_ID,
+            model,
+            usage,
+            elapsed_seconds=elapsed,
+        )
+        try:
             raw_text = response_data["candidates"][0]["content"]["parts"][0]["text"]
-        except (ValueError, KeyError, IndexError) as exc:
+        except (KeyError, IndexError) as exc:
             raw_dump = response.text
             model_exchange_log.log_response(
                 PROVIDER_ID, model, raw_dump, status="error"
@@ -252,7 +327,10 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
             PROVIDER_ID,
             model,
             raw_text,
-            usage=_usage_metadata(response_data),
+            usage={
+                **usage,
+                "estimated_cost_usd": usage_entry.get("cost_usd"),
+            },
         )
         speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
         logger.info(

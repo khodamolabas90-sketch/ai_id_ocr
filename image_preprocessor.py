@@ -9,6 +9,7 @@ RGB تبدیل می‌شود. کیفیت JPEG با جستجوی دودویی ر�
 import math
 import os
 import uuid
+import warnings
 from dataclasses import dataclass
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -24,6 +25,8 @@ except ImportError:
 MIN_JPEG_QUALITY = 70
 MAX_JPEG_QUALITY = 95
 MIN_DIMENSION = 640
+MAX_INPUT_FILE_BYTES = 100 * 1024 * 1024
+MAX_INPUT_PIXELS = 80_000_000
 
 
 class ImagePreparationError(Exception):
@@ -105,13 +108,35 @@ def convert_to_jpeg_file(source_path: str, output_path: str, max_bytes: int):
     """
     if max_bytes < 50_000:
         raise ImagePreparationError("حداکثر حجم تصویر نباید کمتر از ۵۰ کیلوبایت باشد.")
+    try:
+        source_size = os.path.getsize(source_path)
+    except OSError as exc:
+        raise ImagePreparationError(f"خواندن فایل ورودی ممکن نشد: {exc}") from exc
+    if source_size > MAX_INPUT_FILE_BYTES:
+        raise ImagePreparationError(
+            "حجم فایل ورودی از سقف ایمن ۱۰۰ مگابایت بیشتر است."
+        )
     output_path = os.path.abspath(output_path)
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     candidate_path = output_path + f".{uuid.uuid4().hex}.part"
     try:
-        with Image.open(source_path) as opened:
-            image = _to_rgb(opened)
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(source_path) as opened:
+                if opened.width * opened.height > MAX_INPUT_PIXELS:
+                    raise ImagePreparationError(
+                        "ابعاد تصویر از سقف ایمن ۸۰ میلیون پیکسل بیشتر است."
+                    )
+                image = _to_rgb(opened)
+    except ImagePreparationError:
+        raise
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+    ) as exc:
         raise ImagePreparationError(
             f"فایل «{os.path.basename(source_path)}» تصویر معتبر یا قابل‌خواندن نیست: {exc}"
         ) from exc

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -10,12 +11,14 @@ from openpyxl import Workbook, load_workbook
 from PIL import Image
 
 import config
+import billing_tracker
 import excel_manager
 import image_preprocessor
 import llm_providers
 import model_exchange_log
 import native_dialogs
 import ocr_fields
+import role_manager
 from llm_providers import common, gemini_provider
 
 
@@ -235,6 +238,8 @@ class PromptPreviewApiTests(unittest.TestCase):
         )
         with mock.patch.object(
             app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
         ):
             response = client.post(
                 "/api/prompt_preview",
@@ -256,6 +261,24 @@ class PromptPreviewApiTests(unittest.TestCase):
 
 
 class ImagePreprocessorTests(unittest.TestCase):
+    def test_oversized_source_file_is_rejected_before_decode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "oversized.jpg")
+            Image.new("RGB", (10, 10), "white").save(source)
+            with mock.patch.object(
+                image_preprocessor.os.path,
+                "getsize",
+                return_value=image_preprocessor.MAX_INPUT_FILE_BYTES + 1,
+            ):
+                with self.assertRaises(
+                    image_preprocessor.ImagePreparationError
+                ):
+                    image_preprocessor.convert_to_jpeg_file(
+                        source,
+                        os.path.join(folder, "output.jpg"),
+                        100_000,
+                    )
+
     def test_png_is_converted_to_bounded_jpeg(self):
         with tempfile.TemporaryDirectory() as folder:
             source = os.path.join(folder, "input.png")
@@ -304,6 +327,13 @@ class ExcelManagerTests(unittest.TestCase):
         return {
             **raw,
             "model_used": "gemini / gemini-test",
+            "input_tokens": 120,
+            "output_tokens": 30,
+            "cache_tokens": 10,
+            "thinking_tokens": 5,
+            "total_tokens": 155,
+            "estimated_cost_usd": 0.00042,
+            "usage_attempts": 1,
             "filename": os.path.basename(source_path),
             "source_path": source_path,
             "created_at": "2026-07-23 10:00:00",
@@ -324,6 +354,10 @@ class ExcelManagerTests(unittest.TestCase):
             self.assertNotIn(excel_manager.HEADER_RECORD_ID, table["headers"])
             self.assertIn(excel_manager.HEADER_MODEL, table["headers"])
             self.assertIn(excel_manager.HEADER_CONFIDENCE, table["headers"])
+            self.assertIn(excel_manager.HEADER_TOTAL_TOKENS, table["headers"])
+            self.assertIn(
+                excel_manager.HEADER_ESTIMATED_COST, table["headers"]
+            )
             self.assertEqual(
                 excel_manager.get_person_image_path(excel_path, record_id),
                 os.path.abspath(image_path),
@@ -376,6 +410,7 @@ class ExcelManagerTests(unittest.TestCase):
             self.assertEqual(len(table["row_ids"][0]), 32)
             self.assertIn(excel_manager.HEADER_MODEL, table["headers"])
             self.assertIn(excel_manager.HEADER_CONFIDENCE, table["headers"])
+            self.assertIn(excel_manager.HEADER_TOTAL_TOKENS, table["headers"])
             migrated = load_workbook(excel_path)
             headers = [cell.value for cell in migrated[excel_manager.SHEET_PEOPLE][1]]
             self.assertIn(excel_manager.HEADER_RECORD_ID, headers)
@@ -547,8 +582,130 @@ class ProviderFallbackTests(unittest.TestCase):
                 )
         second.assert_not_called()
 
+    def test_reported_batch_usage_and_cost_are_attached_to_each_row(self):
+        settings = self.settings()
+        settings["model_priority"] = [{
+            "provider": "gemini",
+            "model": "gemini-2.5-flash",
+        }]
+        images = [fake_image("img_a"), fake_image("img_b")]
+        provider = llm_providers.PROVIDERS["gemini"]["module"]
+        old_ledger = billing_tracker.LEDGER_PATH
+
+        def successful_batch(**kwargs):
+            kwargs["runtime_options"]["_usage_callback"](
+                "gemini",
+                "gemini-2.5-flash",
+                {
+                    "input_tokens": 1001,
+                    "output_tokens": 101,
+                    "total_tokens": 1102,
+                },
+            )
+            return {
+                image.image_id: common.postprocess_record(
+                    valid_raw(image.image_id),
+                    caravan_names=["کاروان الف"],
+                )
+                for image in images
+            }
+
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                billing_tracker.LEDGER_PATH = os.path.join(
+                    folder, "ledger.json"
+                )
+                with mock.patch.object(
+                    provider, "ocr_batch", side_effect=successful_batch
+                ):
+                    result = llm_providers.run_ocr_batch_with_fallback(
+                        settings, images
+                    )
+            self.assertEqual(
+                sum(row["input_tokens"] for row in result.values()), 1001
+            )
+            self.assertEqual(
+                sum(row["output_tokens"] for row in result.values()), 101
+            )
+            self.assertGreater(
+                sum(row["estimated_cost_usd"] for row in result.values()), 0
+            )
+            self.assertTrue(all(
+                row["usage_attempts"] == 1 for row in result.values()
+            ))
+        finally:
+            billing_tracker.LEDGER_PATH = old_ledger
+
 
 class CostControlTests(unittest.TestCase):
+    def test_cost_calculation_and_row_allocation_preserve_totals(self):
+        usage = {
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "cache_tokens": 200,
+            "thinking_tokens": 10,
+            "total_tokens": 1110,
+        }
+        cost, details = billing_tracker.calculate_cost(
+            "gemini", "gemini-2.5-flash", usage
+        )
+        self.assertTrue(details["known_price"])
+        self.assertAlmostEqual(float(cost), 0.000521, places=9)
+
+        flash_36_cost, flash_36_details = billing_tracker.calculate_cost(
+            "gemini",
+            "gemini-3.6-flash",
+            {"input_tokens": 1_000_000, "output_tokens": 1_000_000},
+        )
+        self.assertTrue(flash_36_details["known_price"])
+        self.assertEqual(float(flash_36_cost), 9.0)
+
+        allocations = billing_tracker.allocate_usage_to_rows(
+            usage, cost, 3
+        )
+        for key in billing_tracker.USAGE_KEYS:
+            self.assertEqual(
+                sum(item[key] for item in allocations),
+                billing_tracker.normalize_usage(usage)[key],
+            )
+        self.assertAlmostEqual(
+            sum(item["estimated_cost_usd"] for item in allocations),
+            float(cost),
+            places=8,
+        )
+
+    def test_local_minimum_balance_blocks_new_requests(self):
+        old_path = billing_tracker.LEDGER_PATH
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                billing_tracker.LEDGER_PATH = os.path.join(
+                    folder, "ledger.json"
+                )
+                settings = {
+                    "budget_tracking": {
+                        "gemini": {
+                            "enabled": True,
+                            "starting_balance_usd": 0.01,
+                            "minimum_balance_usd": 0.005,
+                        }
+                    }
+                }
+                billing_tracker.record_usage(
+                    "gemini",
+                    "gemini-2.5-flash",
+                    {"output_tokens": 3000},
+                )
+                status = billing_tracker.get_provider_status(
+                    settings, "gemini"
+                )
+                self.assertTrue(status["blocked"])
+                with self.assertRaises(billing_tracker.BudgetBlocked):
+                    billing_tracker.assert_can_use(
+                        settings, "gemini", "gemini-2.5-flash"
+                    )
+        finally:
+            billing_tracker.LEDGER_PATH = old_path
+
     def test_gemini_generation_config_minimizes_thinking_and_media_tokens(self):
         flash = gemini_provider._generation_config(
             "gemini-3.5-flash", 8, {
@@ -754,6 +911,20 @@ class PipelineTests(unittest.TestCase):
                 ]),
                 4,
             )
+            table = excel_manager.read_sheet_as_table(
+                excel_path, excel_manager.SHEET_PEOPLE
+            )
+            filename_index = table["headers"].index(
+                excel_manager.HEADER_FILENAME
+            )
+            for row, record_id in zip(table["rows"], table["row_ids"]):
+                self.assertTrue(str(row[filename_index]).endswith(".jpg"))
+                opened_path = excel_manager.get_person_image_path(
+                    excel_path, record_id
+                )
+                self.assertEqual(
+                    os.path.dirname(opened_path), compressed_folder
+                )
 
     def test_credit_exhaustion_stops_new_batches(self):
         import app as app_module
@@ -794,6 +965,19 @@ class PipelineTests(unittest.TestCase):
 
 
 class NativeViewerTests(unittest.TestCase):
+    def test_non_image_extension_is_never_launched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "not-an-image.exe")
+            with open(path, "wb") as output:
+                output.write(b"MZ")
+            with mock.patch.object(native_dialogs.sys, "platform", "win32"), \
+                 mock.patch.object(
+                     native_dialogs.os, "startfile", create=True
+                 ) as startfile:
+                with self.assertRaises(ValueError):
+                    native_dialogs.open_with_default_app(path)
+            startfile.assert_not_called()
+
     def test_windows_default_app_is_used_for_image(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "person.jpg")
@@ -856,6 +1040,203 @@ class ConfigMigrationTests(unittest.TestCase):
         finally:
             config.CONFIG_PATH = old_path
             config._BUNDLED_PROMPT_SHA256 = old_fingerprints
+
+    def test_reset_preserves_session_secret_and_removes_custom_settings(self):
+        old_path = config.CONFIG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                config.CONFIG_PATH = os.path.join(folder, "settings.json")
+                config.save_settings({
+                    "flask_secret_key": "keep-me",
+                    "batch_size": 19,
+                    "providers": {
+                        "gemini": {
+                            "api_key": "remove-me",
+                            "model": "gemini-test",
+                        }
+                    },
+                })
+                reset = config.reset_settings()
+                self.assertEqual(reset["flask_secret_key"], "keep-me")
+                self.assertEqual(
+                    reset["batch_size"], config.DEFAULT_SETTINGS["batch_size"]
+                )
+                self.assertEqual(
+                    reset["providers"]["gemini"]["api_key"], ""
+                )
+        finally:
+            config.CONFIG_PATH = old_path
+
+
+class WindowsInstallerTests(unittest.TestCase):
+    def _read(self, filename):
+        project_root = os.path.dirname(os.path.dirname(__file__))
+        with open(
+            os.path.join(project_root, filename),
+            "r",
+            encoding="utf-8",
+        ) as source:
+            return source.read()
+
+    def test_dispatcher_and_python_versions_cover_windows_7_through_11(self):
+        dispatcher = self._read("install_or_update.bat")
+        modern = self._read("install_or_update_modern.bat")
+        legacy = self._read("install_or_update_win7.bat")
+        runner = self._read("run.bat")
+
+        self.assertIn('/C:"6.1."', dispatcher)
+        self.assertIn('/C:"6.2."', dispatcher)
+        self.assertIn('/C:"6.3."', modern)
+        self.assertIn("python-3.11.9-amd64.exe", modern)
+        self.assertIn("python-3.12.10-amd64.exe", modern)
+        self.assertIn("python-3.8.10-amd64.exe", legacy)
+        self.assertIn(r'set "INSTALL_DIR=C:\IDOcrApp"', runner)
+        self.assertIn(r"%INSTALL_DIR%\.venv\Scripts\python.exe", runner)
+
+
+class RoleManagerTests(unittest.TestCase):
+    def test_custom_role_lifecycle_and_admin_critical_permissions(self):
+        old_path = role_manager.ROLES_PATH
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                role_manager.ROLES_PATH = os.path.join(folder, "roles.json")
+                ok, message = role_manager.create_role(
+                    "reviewer",
+                    "بازبین",
+                    ["view_people", "edit_people"],
+                )
+                self.assertTrue(ok, message)
+                self.assertTrue(role_manager.has_permission(
+                    "reviewer", "edit_people"
+                ))
+                ok, message = role_manager.update_role(
+                    "admin", "مدیر", ["view_people"]
+                )
+                self.assertTrue(ok, message)
+                self.assertTrue(role_manager.has_permission(
+                    "admin", "manage_roles"
+                ))
+                self.assertTrue(role_manager.has_permission(
+                    "admin", "manage_users"
+                ))
+                ok, message = role_manager.delete_role("reviewer")
+                self.assertTrue(ok, message)
+                self.assertFalse(role_manager.role_exists("reviewer"))
+        finally:
+            role_manager.ROLES_PATH = old_path
+
+
+class SecurityRegressionTests(unittest.TestCase):
+    @staticmethod
+    def _signed_in_client(role="admin", csrf_token="test-token"):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session["username"] = "security-test"
+            session["role"] = role
+            session["csrf_token"] = csrf_token
+        return app_module, client
+
+    def test_api_key_is_not_rendered_and_csp_nonce_matches(self):
+        app_module, client = self._signed_in_client()
+        settings = config.load_settings()
+        settings["providers"]["gemini"]["api_key"] = (
+            "super-secret-api-key-9xY7"
+        )
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
+        ), mock.patch.object(
+            app_module.config, "load_settings", return_value=settings
+        ):
+            response = client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertNotIn("super-secret-api-key-9xY7", html)
+        self.assertIn("9xY7", html)
+        csp = response.headers["Content-Security-Policy"]
+        nonce_match = re.search(r"script-src 'self' 'nonce-([^']+)'", csp)
+        self.assertIsNotNone(nonce_match)
+        self.assertIn(
+            f'nonce="{nonce_match.group(1)}"',
+            html,
+        )
+        script_directive = next(
+            directive
+            for directive in csp.split(";")
+            if directive.strip().startswith("script-src")
+        )
+        self.assertNotIn("'unsafe-inline'", script_directive)
+
+    def test_csrf_blocks_state_change_and_valid_token_allows_it(self):
+        app_module, client = self._signed_in_client()
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
+        ), mock.patch.object(
+            app_module.config, "reset_settings"
+        ) as reset:
+            rejected = client.post("/api/settings/reset", json={})
+            accepted = client.post(
+                "/api/settings/reset",
+                json={},
+                headers={"X-CSRF-Token": "test-token"},
+            )
+
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(accepted.status_code, 200)
+        reset.assert_called_once_with()
+
+    def test_untrusted_host_is_rejected_before_route_execution(self):
+        app_module, client = self._signed_in_client()
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ):
+            response = client.get("/", headers={"Host": "attacker.example"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Host", response.get_data(as_text=True))
+
+    def test_monitor_role_cannot_delete_people(self):
+        app_module, client = self._signed_in_client(role="monitor")
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="monitor"
+        ), mock.patch.object(
+            app_module.excel_manager, "delete_person_record"
+        ) as delete:
+            response = client.delete(
+                "/api/table/people/arbitrary-id",
+                headers={"X-CSRF-Token": "test-token"},
+            )
+
+        self.assertEqual(response.status_code, 403)
+        delete.assert_not_called()
+
+    def test_summary_footer_column_chooser_and_shift_selection_are_rendered(self):
+        app_module, client = self._signed_in_client()
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
+        ):
+            summary = client.get("/view/summary")
+            people = client.get("/view/people")
+
+        self.assertEqual(summary.status_code, 200)
+        summary_html = summary.get_data(as_text=True)
+        self.assertIn("جمع افراد مطابق فیلتر", summary_html)
+        self.assertIn('id="columnChoices"', summary_html)
+        self.assertIn("updateSummaryTotal(filtered)", summary_html)
+
+        self.assertEqual(people.status_code, 200)
+        people_html = people.get_data(as_text=True)
+        self.assertIn("event.shiftKey", people_html)
+        self.assertIn('id="bulkDeleteBtn"', people_html)
 
 
 if __name__ == "__main__":

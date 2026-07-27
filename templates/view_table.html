@@ -2,83 +2,201 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-<div class="container wide">
-  <h1>{{ title }}</h1>
-  <div class="table-toolbar">
-    <input type="text" id="globalSearch" placeholder="جستجوی سراسری در همه ستون‌ها...">
-    <button type="button" class="secondary" id="clearFiltersBtn">حذف همه فیلترها</button>
-    <button type="button" class="secondary" id="refreshBtn">بروزرسانی</button>
-    {% if editable %}
-    <button type="button" class="danger" id="bulkDeleteBtn" disabled>حذف دائمی انتخاب‌ها</button>
-    <span id="selectedCount" class="msg">۰ ردیف انتخاب شده</span>
-    {% endif %}
-    <span id="rowCount" class="msg"></span>
+<body class="table-page">
+<main class="container table-workspace" id="tableWorkspace">
+  <div class="top-nav">
+    <a href="/">&rarr; بازگشت</a>
+    <span class="user-badge">{{ user.username }} — {{ user.role_label }}</span>
   </div>
-  {% if editable %}
-  <p class="hint">ردیف‌ها را با چک‌باکس انتخاب کنید؛ با نگه‌داشتن Shift و انتخاب ردیف دوم، تمام بازه انتخاب می‌شود. حذف، دائمی و غیرقابل‌بازگشت است.</p>
+  <div class="table-title-row">
+    <div>
+      <h1>{{ title }}</h1>
+      <p class="hint">نمای ستون‌ها و تراکم جدول روی همین دستگاه ذخیره می‌شود.</p>
+    </div>
+    <div class="table-view-actions">
+      <button type="button" class="secondary tiny-button" id="densityBtn">
+        نمای فشرده
+      </button>
+      <button type="button" class="secondary tiny-button" id="wrapBtn">
+        شکستن متن
+      </button>
+      <button type="button" class="secondary tiny-button" id="fullscreenBtn">
+        تمام‌صفحه
+      </button>
+    </div>
+  </div>
+
+  <section class="table-toolbar" aria-label="ابزارهای جدول">
+    <input type="search" id="globalSearch"
+           placeholder="جستجوی سراسری در همه ستون‌ها...">
+    <details class="column-chooser" id="columnChooser">
+      <summary>ستون‌های قابل نمایش</summary>
+      <div class="column-chooser-panel">
+        <div class="compact-actions">
+          <button type="button" class="secondary tiny-button" id="essentialColumnsBtn">
+            ستون‌های پیشنهادی
+          </button>
+          <button type="button" class="secondary tiny-button" id="allColumnsBtn">
+            همه ستون‌ها
+          </button>
+        </div>
+        <div id="columnChoices" class="column-choice-list"></div>
+      </div>
+    </details>
+    <button type="button" class="secondary" id="clearFiltersBtn">
+      پاک‌کردن فیلترها
+    </button>
+    <button type="button" class="secondary" id="refreshBtn">بروزرسانی</button>
+    {% if deletable %}
+    <button type="button" class="danger" id="bulkDeleteBtn" disabled>
+      حذف دائمی انتخاب‌ها
+    </button>
+    <span id="selectedCount" class="status-chip">۰ انتخاب</span>
+    {% endif %}
+    <span id="rowCount" class="status-chip"></span>
+  </section>
+
+  {% if deletable %}
+  <p class="hint">
+    با نگه‌داشتن Shift و انتخاب ردیف دوم، کل بازه انتخاب می‌شود. حذف دائمی
+    است و فایل اکسل بلافاصله بازنویسی می‌شود.
+  </p>
   {% endif %}
-  <p id="tableMessage" class="error"></p>
-  <div class="table-scroll">
-    <table class="data-table" id="dataTable">
+  <p id="tableMessage" class="error" aria-live="polite"></p>
+
+  <div class="table-scroll" id="tableScroll">
+    <table class="data-table compact" id="dataTable">
       <thead><tr id="headerRow"></tr></thead>
       <tbody id="tableBody"></tbody>
+      {% if not is_people %}
+      <tfoot>
+        <tr id="summaryFooterRow">
+          <td id="summaryFooterCell">جمع افراد مطابق فیلتر: ۰</td>
+        </tr>
+      </tfoot>
+      {% endif %}
     </table>
   </div>
-</div>
+</main>
 
 <div id="filterDropdown" class="filter-dropdown hidden">
-  <input type="text" class="filter-search" id="filterSearch" placeholder="جستجو در مقادیر...">
+  <input type="search" class="filter-search" id="filterSearch"
+         placeholder="جستجو در مقادیر...">
   <label class="filter-select-all">
     <input type="checkbox" id="filterSelectAll" checked> انتخاب همه
   </label>
   <div class="filter-values" id="filterValues"></div>
   <div class="filter-actions">
     <button type="button" id="filterApplyBtn">اعمال</button>
-    <button type="button" class="secondary" id="filterClearBtn">پاک کردن</button>
+    <button type="button" class="secondary" id="filterClearBtn">پاک‌کردن</button>
   </div>
 </div>
 
-<script>
-const API_URL = "{{ api_url }}";
-const IS_PEOPLE = {{ 'true' if is_people else 'false' }};
-const CAN_EDIT = {{ 'true' if editable else 'false' }};
-const csrfToken = "{{ csrf_token }}";
+<script nonce="{{ csp_nonce }}">
+const API_URL = {{ api_url | tojson }};
+const IS_PEOPLE = {{ is_people | tojson }};
+const CAN_EDIT = {{ editable | tojson }};
+const CAN_DELETE = {{ deletable | tojson }};
+const CAN_OPEN_IMAGES = {{ can_open_images | tojson }};
+const csrfToken = {{ csrf_token | tojson }};
+const STORAGE_KEY = `ai-id-ocr-table:${API_URL}`;
+
 let allHeaders = [];
 let allRows = [];
 let filenameHeader = null;
+let visibleColumns = new Set();
 const columnFilters = {};
-let globalQuery = "";
+let globalQuery = '';
 let sortCol = null;
-let sortDir = "asc";
+let sortDir = 'asc';
 let activeFilterCol = null;
 const selectedRowIds = new Set();
 let selectionAnchorId = null;
 
+const DEFAULT_HIDDEN_PEOPLE = new Set([
+  'پاسخ کامل مدل',
+  'تاریخ و ساعت ایجاد عکس',
+  'زمان پردازش',
+  'توکن کش‌خوانی',
+  'توکن کش‌نویسی',
+  'توکن تفکر',
+  'تعداد پاسخ‌های محاسبه‌شده',
+]);
+
 function cellText(cell) {
-  return cell === null || cell === undefined ? "" : String(cell);
+  return cell === null || cell === undefined ? '' : String(cell);
 }
 
 async function jsonFetch(url, options = {}) {
-  options.headers = Object.assign(
-    {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
-    options.headers || {}
-  );
+  options.headers = Object.assign({
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': csrfToken,
+  }, options.headers || {});
   const response = await fetch(url, options);
-  return response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (_) {
+    data = {ok: false, error: 'پاسخ نامعتبر از برنامه دریافت شد.'};
+  }
+  if (!response.ok && data.ok !== false) data.ok = false;
+  return data;
+}
+
+function loadViewPreferences() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  } catch (_) {
+    saved = {};
+  }
+  const savedHeaders = Array.isArray(saved.visibleHeaders)
+    ? saved.visibleHeaders.filter(header => allHeaders.includes(header))
+    : null;
+  if (savedHeaders && savedHeaders.length) {
+    visibleColumns = new Set(
+      savedHeaders.map(header => allHeaders.indexOf(header))
+    );
+  } else {
+    visibleColumns = new Set(
+      allHeaders
+        .map((header, index) => ({header, index}))
+        .filter(item => !IS_PEOPLE || !DEFAULT_HIDDEN_PEOPLE.has(item.header))
+        .map(item => item.index)
+    );
+  }
+  document.getElementById('dataTable').classList.toggle(
+    'comfortable', saved.density === 'comfortable'
+  );
+  document.getElementById('dataTable').classList.toggle(
+    'wrap-cells', Boolean(saved.wrap)
+  );
+}
+
+function saveViewPreferences() {
+  const table = document.getElementById('dataTable');
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    visibleHeaders: [...visibleColumns]
+      .sort((a, b) => a - b)
+      .map(index => allHeaders[index]),
+    density: table.classList.contains('comfortable')
+      ? 'comfortable' : 'compact',
+    wrap: table.classList.contains('wrap-cells'),
+  }));
 }
 
 async function loadData() {
+  const message = document.getElementById('tableMessage');
   const data = await jsonFetch(API_URL);
   if (!data.ok) {
-    document.getElementById('tableMessage').textContent = data.error || 'خواندن جدول ناموفق بود.';
+    message.textContent = data.error || 'خواندن جدول ناموفق بود.';
     return;
   }
+  const firstLoad = allHeaders.length === 0;
   allHeaders = data.headers || [];
   filenameHeader = data.filename_header || null;
   const ids = data.row_ids || [];
@@ -86,13 +204,65 @@ async function loadData() {
     cells,
     rowId: ids[index] || null,
   }));
-  const availableIds = new Set(allRows.map(item => item.rowId).filter(Boolean));
-  [...selectedRowIds].forEach(rowId => {
-    if (!availableIds.has(rowId)) selectedRowIds.delete(rowId);
+  if (firstLoad) loadViewPreferences();
+  visibleColumns = new Set(
+    [...visibleColumns].filter(index => index < allHeaders.length)
+  );
+  if (!visibleColumns.size && allHeaders.length) visibleColumns.add(0);
+
+  const availableIds = new Set(allRows.map(row => row.rowId).filter(Boolean));
+  [...selectedRowIds].forEach(id => {
+    if (!availableIds.has(id)) selectedRowIds.delete(id);
   });
   if (selectionAnchorId && !availableIds.has(selectionAnchorId)) {
     selectionAnchorId = null;
   }
+  message.textContent = '';
+  buildColumnChooser();
+  buildHeader();
+  renderRows();
+}
+
+function visibleIndexes() {
+  return [...visibleColumns].sort((a, b) => a - b);
+}
+
+function buildColumnChooser() {
+  const wrapper = document.getElementById('columnChoices');
+  wrapper.innerHTML = '';
+  allHeaders.forEach((header, index) => {
+    const label = document.createElement('label');
+    label.className = 'column-choice';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = visibleColumns.has(index);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) {
+        visibleColumns.add(index);
+      } else if (visibleColumns.size > 1) {
+        visibleColumns.delete(index);
+      } else {
+        checkbox.checked = true;
+        return;
+      }
+      saveViewPreferences();
+      buildHeader();
+      renderRows();
+    });
+    label.append(checkbox, document.createTextNode(header));
+    wrapper.appendChild(label);
+  });
+}
+
+function setRecommendedColumns() {
+  visibleColumns = new Set(
+    allHeaders
+      .map((header, index) => ({header, index}))
+      .filter(item => !IS_PEOPLE || !DEFAULT_HIDDEN_PEOPLE.has(item.header))
+      .map(item => item.index)
+  );
+  saveViewPreferences();
+  buildColumnChooser();
   buildHeader();
   renderRows();
 }
@@ -100,14 +270,14 @@ async function loadData() {
 function buildHeader() {
   const headerRow = document.getElementById('headerRow');
   headerRow.innerHTML = '';
-  if (CAN_EDIT) {
+  if (CAN_DELETE) {
     const selection = document.createElement('th');
-    selection.className = 'selection-column';
+    selection.className = 'selection-column sticky-edge';
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.id = 'selectAllVisible';
     checkbox.title = 'انتخاب همهٔ ردیف‌های نمایش‌داده‌شده';
-    checkbox.onchange = () => {
+    checkbox.addEventListener('change', () => {
       selectionAnchorId = null;
       getFilteredRows().forEach(item => {
         if (!item.rowId) return;
@@ -115,47 +285,47 @@ function buildHeader() {
         else selectedRowIds.delete(item.rowId);
       });
       renderRows();
-    };
+    });
     selection.appendChild(checkbox);
     headerRow.appendChild(selection);
   }
-  allHeaders.forEach((header, index) => {
+
+  visibleIndexes().forEach(index => {
     const th = document.createElement('th');
     th.className = 'col-header-cell';
-
-    const title = document.createElement('span');
-    title.className = 'col-title';
-    title.textContent = header;
-    title.title = 'کلیک برای مرتب‌سازی';
-    title.onclick = () => toggleSort(index);
+    const title = document.createElement('button');
+    title.type = 'button';
+    title.className = 'plain-header-button';
+    title.textContent = allHeaders[index];
+    title.title = 'مرتب‌سازی';
+    title.addEventListener('click', () => toggleSort(index));
 
     const sort = document.createElement('span');
     sort.className = 'sort-indicator';
-    if (sortCol === index) sort.textContent = sortDir === 'asc' ? ' ▲' : ' ▼';
+    if (sortCol === index) sort.textContent = sortDir === 'asc' ? '▲' : '▼';
 
     const filter = document.createElement('button');
     filter.type = 'button';
     filter.className = 'col-filter-btn';
-    filter.textContent = '▼';
-    filter.title = 'فیلتر ستون';
-    filter.onclick = event => {
+    filter.textContent = 'فیلتر';
+    filter.addEventListener('click', event => {
       event.stopPropagation();
       openFilterDropdown(index, filter);
-    };
-    if (columnFilters[index] && columnFilters[index].size > 0) {
+    });
+    if (columnFilters[index] && columnFilters[index].size) {
       filter.classList.add('active');
     }
-
     th.append(title, sort, filter);
     headerRow.appendChild(th);
   });
 
-  if (CAN_EDIT) {
+  if (CAN_EDIT || CAN_DELETE) {
     const actions = document.createElement('th');
     actions.textContent = 'عملیات';
-    actions.className = 'actions-column';
+    actions.className = 'actions-column sticky-actions';
     headerRow.appendChild(actions);
   }
+  updateFooterColspan();
 }
 
 function toggleSort(index) {
@@ -172,23 +342,23 @@ function getUniqueValues(column) {
   const values = new Set();
   allRows.forEach(item => {
     const text = cellText(item.cells[column]).trim();
-    values.add(text === '' ? '(خالی)' : text);
+    values.add(text || '(خالی)');
   });
-  return [...values].sort((a, b) => a.localeCompare(b, 'fa'));
+  return [...values].sort((a, b) => a.localeCompare(b, 'fa', {numeric: true}));
 }
 
 function openFilterDropdown(column, anchor) {
   activeFilterCol = column;
   const dropdown = document.getElementById('filterDropdown');
-  const valuesWrap = document.getElementById('filterValues');
+  const valuesWrapper = document.getElementById('filterValues');
   const search = document.getElementById('filterSearch');
   const selectAll = document.getElementById('filterSelectAll');
-  valuesWrap.innerHTML = '';
+  valuesWrapper.innerHTML = '';
   search.value = '';
 
-  const uniqueValues = getUniqueValues(column);
+  const unique = getUniqueValues(column);
   const current = columnFilters[column];
-  uniqueValues.forEach(value => {
+  unique.forEach(value => {
     const label = document.createElement('label');
     label.className = 'filter-value-item';
     const checkbox = document.createElement('input');
@@ -196,27 +366,25 @@ function openFilterDropdown(column, anchor) {
     checkbox.value = value;
     checkbox.className = 'filter-value-cb';
     checkbox.checked = !current || current.has(value);
-    label.append(checkbox, document.createTextNode(' ' + value));
-    valuesWrap.appendChild(label);
+    label.append(checkbox, document.createTextNode(` ${value}`));
+    valuesWrapper.appendChild(label);
   });
-
-  selectAll.checked = !current || current.size === uniqueValues.length;
+  selectAll.checked = !current || current.size === unique.length;
   selectAll.onchange = () => {
-    valuesWrap.querySelectorAll('.filter-value-cb').forEach(checkbox => {
+    valuesWrapper.querySelectorAll('.filter-value-cb').forEach(checkbox => {
       checkbox.checked = selectAll.checked;
     });
   };
   search.oninput = () => {
     const query = search.value.toLocaleLowerCase('fa');
-    valuesWrap.querySelectorAll('.filter-value-item').forEach(label => {
-      label.style.display = label.textContent.toLocaleLowerCase('fa').includes(query)
-        ? '' : 'none';
+    valuesWrapper.querySelectorAll('.filter-value-item').forEach(label => {
+      label.hidden = !label.textContent.toLocaleLowerCase('fa').includes(query);
     });
   };
 
   const rect = anchor.getBoundingClientRect();
-  dropdown.style.top = (rect.bottom + window.scrollY + 2) + 'px';
-  dropdown.style.left = Math.max(8, rect.left + window.scrollX - 180) + 'px';
+  dropdown.style.top = `${rect.bottom + window.scrollY + 4}px`;
+  dropdown.style.left = `${Math.max(8, rect.left + window.scrollX - 150)}px`;
   dropdown.classList.remove('hidden');
   document.getElementById('filterApplyBtn').onclick = applyColumnFilter;
   document.getElementById('filterClearBtn').onclick = () => {
@@ -228,7 +396,9 @@ function openFilterDropdown(column, anchor) {
 }
 
 function applyColumnFilter() {
-  const checkboxes = document.querySelectorAll('#filterValues .filter-value-cb');
+  const checkboxes = document.querySelectorAll(
+    '#filterValues .filter-value-cb'
+  );
   const checked = new Set();
   let allChecked = true;
   checkboxes.forEach(checkbox => {
@@ -242,12 +412,12 @@ function applyColumnFilter() {
   renderRows();
 }
 
-function compareValues(a, b) {
-  const left = cellText(a);
-  const right = cellText(b);
-  const leftNumber = parseFloat(left.replace(/,/g, ''));
-  const rightNumber = parseFloat(right.replace(/,/g, ''));
-  if (!Number.isNaN(leftNumber) && !Number.isNaN(rightNumber) && left && right) {
+function compareValues(leftValue, rightValue) {
+  const left = cellText(leftValue);
+  const right = cellText(rightValue);
+  const leftNumber = Number(left.replace(/,/g, ''));
+  const rightNumber = Number(right.replace(/,/g, ''));
+  if (left && right && Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) {
     return leftNumber - rightNumber;
   }
   return left.localeCompare(right, 'fa', {numeric: true});
@@ -263,73 +433,54 @@ function getFilteredRows() {
   }
   return rows.filter(item => {
     for (const [index, allowed] of Object.entries(columnFilters)) {
-      const value = cellText(item.cells[index]).trim();
-      if (!allowed.has(value === '' ? '(خالی)' : value)) return false;
+      const value = cellText(item.cells[Number(index)]).trim() || '(خالی)';
+      if (!allowed.has(value)) return false;
     }
     if (globalQuery) {
-      const text = item.cells.map(cell => cellText(cell).toLocaleLowerCase('fa')).join(' ');
-      if (!text.includes(globalQuery)) return false;
+      const rowText = item.cells
+        .map(cell => cellText(cell).toLocaleLowerCase('fa'))
+        .join(' ');
+      if (!rowText.includes(globalQuery)) return false;
     }
     return true;
   });
 }
 
-function addImageButton(cell, item) {
+function addImageContent(cell, item, container) {
   const filename = document.createElement('span');
   filename.textContent = cellText(cell);
+  container.appendChild(filename);
+  if (!CAN_OPEN_IMAGES) return;
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'tiny-button image-open-button';
-  button.textContent = 'باز کردن تصویر';
-  button.onclick = async () => {
+  button.textContent = 'بازکردن';
+  button.addEventListener('click', async () => {
     button.disabled = true;
-    const originalText = button.textContent;
-    button.textContent = 'در حال باز کردن...';
-    try {
-      const data = await jsonFetch(
-        `/api/table/people/${encodeURIComponent(item.rowId)}/open-image`,
-        {method: 'POST', body: '{}'}
-      );
-      if (!data.ok) {
-        document.getElementById('tableMessage').textContent =
-          data.error || 'باز کردن تصویر ناموفق بود.';
-      } else {
-        document.getElementById('tableMessage').textContent = '';
-        button.textContent = 'در Photo Viewer باز شد';
-      }
-    } catch (error) {
-      document.getElementById('tableMessage').textContent =
-        'ارتباط با برنامه برای باز کردن تصویر ناموفق بود.';
-    } finally {
-      setTimeout(() => {
-        button.textContent = originalText;
-        button.disabled = false;
-      }, 1200);
-    }
-  };
-  return [filename, button];
+    const data = await jsonFetch(
+      `/api/table/people/${encodeURIComponent(item.rowId)}/open-image`,
+      {method: 'POST', body: '{}'}
+    );
+    document.getElementById('tableMessage').textContent = data.ok
+      ? '' : (data.error || 'بازکردن تصویر ناموفق بود.');
+    button.disabled = false;
+  });
+  container.appendChild(button);
 }
 
 function updateRowSelection(rowId, checked, shiftKey, filteredRows) {
-  const selectableIds = filteredRows
-    .map(item => item.rowId)
-    .filter(Boolean);
-  const anchorIndex = selectableIds.indexOf(selectionAnchorId);
-  const currentIndex = selectableIds.indexOf(rowId);
-
-  if (shiftKey && anchorIndex >= 0 && currentIndex >= 0) {
-    const start = Math.min(anchorIndex, currentIndex);
-    const end = Math.max(anchorIndex, currentIndex);
-    selectableIds.slice(start, end + 1).forEach(id => {
+  const ids = filteredRows.map(item => item.rowId).filter(Boolean);
+  const anchor = ids.indexOf(selectionAnchorId);
+  const current = ids.indexOf(rowId);
+  if (shiftKey && anchor >= 0 && current >= 0) {
+    const start = Math.min(anchor, current);
+    const end = Math.max(anchor, current);
+    ids.slice(start, end + 1).forEach(id => {
       if (checked) selectedRowIds.add(id);
       else selectedRowIds.delete(id);
     });
-  } else if (checked) {
-    selectedRowIds.add(rowId);
-  } else {
-    selectedRowIds.delete(rowId);
-  }
-
+  } else if (checked) selectedRowIds.add(rowId);
+  else selectedRowIds.delete(rowId);
   selectionAnchorId = rowId;
   renderRows();
 }
@@ -339,35 +490,39 @@ function renderRows() {
   body.innerHTML = '';
   const filtered = getFilteredRows();
   const filenameIndex = allHeaders.indexOf(filenameHeader);
+  const indexes = visibleIndexes();
 
   filtered.forEach(item => {
     const row = document.createElement('tr');
-    if (CAN_EDIT) {
+    if (CAN_DELETE) {
       const selectionCell = document.createElement('td');
-      selectionCell.className = 'selection-column';
+      selectionCell.className = 'selection-column sticky-edge';
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
       checkbox.checked = selectedRowIds.has(item.rowId);
       checkbox.disabled = !item.rowId;
-      checkbox.onclick = event => {
+      checkbox.addEventListener('click', event => {
         updateRowSelection(
-          item.rowId,
-          checkbox.checked,
-          event.shiftKey,
-          filtered
+          item.rowId, checkbox.checked, event.shiftKey, filtered
         );
-      };
+      });
       selectionCell.appendChild(checkbox);
       row.appendChild(selectionCell);
       row.classList.toggle('row-selected', checkbox.checked);
     }
-    item.cells.forEach((cell, index) => {
+
+    indexes.forEach(index => {
+      const cell = item.cells[index];
+      const text = cellText(cell);
       const td = document.createElement('td');
       td.dataset.col = index;
-      const text = cellText(cell);
-      if (IS_PEOPLE && index === filenameIndex && item.rowId) {
+      if (
+        IS_PEOPLE
+        && index === filenameIndex
+        && item.rowId
+      ) {
         td.className = 'filename-cell';
-        td.append(...addImageButton(cell, item));
+        addImageContent(cell, item, td);
       } else {
         td.textContent = text;
       }
@@ -375,52 +530,85 @@ function renderRows() {
       if (text.trim() === 'غیرفعال') td.classList.add('cell-disabled');
       row.appendChild(td);
     });
-    if (CAN_EDIT) row.appendChild(buildActionCell(row, item));
+    if (CAN_EDIT || CAN_DELETE) row.appendChild(buildActionCell(row, item));
     body.appendChild(row);
   });
 
   document.getElementById('rowCount').textContent =
-    `${filtered.length} از ${allRows.length} ردیف نمایش داده شد`;
+    `${filtered.length.toLocaleString('fa-IR')} از ` +
+    `${allRows.length.toLocaleString('fa-IR')} ردیف`;
   updateSelectionUi(filtered);
+  updateSummaryTotal(filtered);
 }
 
 function updateSelectionUi(filteredRows = getFilteredRows()) {
-  if (!CAN_EDIT) return;
+  if (!CAN_DELETE) return;
   const count = selectedRowIds.size;
   document.getElementById('selectedCount').textContent =
-    `${count.toLocaleString('fa-IR')} ردیف انتخاب شده`;
+    `${count.toLocaleString('fa-IR')} انتخاب`;
   document.getElementById('bulkDeleteBtn').disabled = count === 0;
   const visibleIds = filteredRows.map(item => item.rowId).filter(Boolean);
-  const selectedVisible = visibleIds.filter(rowId => selectedRowIds.has(rowId)).length;
-  const selectAll = document.getElementById('selectAllVisible');
-  if (selectAll) {
-    selectAll.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
-    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+  const selectedVisible = visibleIds.filter(id => selectedRowIds.has(id)).length;
+  const checkbox = document.getElementById('selectAllVisible');
+  if (checkbox) {
+    checkbox.checked = visibleIds.length > 0
+      && selectedVisible === visibleIds.length;
+    checkbox.indeterminate = selectedVisible > 0
+      && selectedVisible < visibleIds.length;
   }
+}
+
+function updateFooterColspan() {
+  if (IS_PEOPLE) return;
+  const footer = document.getElementById('summaryFooterCell');
+  footer.colSpan = visibleColumns.size
+    + (CAN_DELETE ? 1 : 0)
+    + ((CAN_EDIT || CAN_DELETE) ? 1 : 0);
+}
+
+function updateSummaryTotal(filteredRows) {
+  if (IS_PEOPLE) return;
+  const genderIndex = allHeaders.indexOf('جنسیت');
+  const countIndex = allHeaders.indexOf('تعداد افراد حاضر');
+  if (countIndex < 0) return;
+  const totalRows = genderIndex >= 0
+    ? filteredRows.filter(item => cellText(item.cells[genderIndex]).trim() === 'جمع کل')
+    : [];
+  const rowsToSum = totalRows.length ? totalRows : filteredRows;
+  const total = rowsToSum.reduce((sum, item) => {
+    const value = Number(cellText(item.cells[countIndex]).replace(/,/g, ''));
+    return sum + (Number.isFinite(value) ? value : 0);
+  }, 0);
+  document.getElementById('summaryFooterCell').textContent =
+    `جمع افراد مطابق فیلتر: ${total.toLocaleString('fa-IR')}`;
 }
 
 function buildActionCell(row, item) {
   const cell = document.createElement('td');
-  cell.className = 'row-actions';
-  const edit = document.createElement('button');
-  edit.type = 'button';
-  edit.className = 'tiny-button';
-  edit.textContent = 'ویرایش';
-  edit.onclick = () => beginRowEdit(row, item, cell);
-
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.className = 'tiny-button danger';
-  remove.textContent = 'حذف دائمی';
-  remove.onclick = () => deleteRow(item);
-  cell.append(edit, remove);
+  cell.className = 'row-actions sticky-actions';
+  if (CAN_EDIT) {
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'tiny-button';
+    edit.textContent = 'ویرایش';
+    edit.addEventListener('click', () => beginRowEdit(row, item, cell));
+    cell.appendChild(edit);
+  }
+  if (CAN_DELETE) {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'tiny-button danger';
+    remove.textContent = 'حذف';
+    remove.addEventListener('click', () => deleteRow(item));
+    cell.appendChild(remove);
+  }
   return cell;
 }
 
 function beginRowEdit(row, item, actionCell) {
   row.querySelectorAll('td[data-col]').forEach(td => {
     const index = Number(td.dataset.col);
-    td.classList.remove('cell-error', 'cell-disabled', 'filename-cell');
+    td.className = '';
     td.innerHTML = '';
     const input = document.createElement('input');
     input.type = 'text';
@@ -434,7 +622,7 @@ function beginRowEdit(row, item, actionCell) {
   save.type = 'button';
   save.className = 'tiny-button';
   save.textContent = 'ذخیره';
-  save.onclick = async () => {
+  save.addEventListener('click', async () => {
     const changes = {};
     row.querySelectorAll('.cell-edit-input').forEach(input => {
       changes[allHeaders[Number(input.dataset.col)]] = input.value;
@@ -445,53 +633,52 @@ function beginRowEdit(row, item, actionCell) {
       {method: 'PATCH', body: JSON.stringify({changes})}
     );
     if (!data.ok) {
-      document.getElementById('tableMessage').textContent = data.error || 'ویرایش ناموفق بود.';
+      document.getElementById('tableMessage').textContent =
+        data.error || 'ویرایش ناموفق بود.';
       save.disabled = false;
       return;
     }
-    document.getElementById('tableMessage').textContent = '';
     await loadData();
-  };
+  });
   const cancel = document.createElement('button');
   cancel.type = 'button';
   cancel.className = 'tiny-button secondary';
   cancel.textContent = 'انصراف';
-  cancel.onclick = renderRows;
+  cancel.addEventListener('click', renderRows);
   actionCell.append(save, cancel);
 }
 
 async function deleteRow(item) {
   const nameIndex = allHeaders.indexOf('نام');
   const familyIndex = allHeaders.indexOf('نام خانوادگی');
-  const person = `${cellText(item.cells[nameIndex])} ${cellText(item.cells[familyIndex])}`.trim();
-  if (!confirm(`ردیف «${person || item.rowId}» برای همیشه حذف شود؟ این کار قابل‌بازگشت نیست.`)) {
-    return;
-  }
+  const person = `${cellText(item.cells[nameIndex])} ` +
+    `${cellText(item.cells[familyIndex])}`.trim();
+  if (!confirm(
+    `ردیف «${person || item.rowId}» برای همیشه حذف شود؟`
+  )) return;
   const data = await jsonFetch(
     `/api/table/people/${encodeURIComponent(item.rowId)}`,
     {method: 'DELETE', body: '{}'}
   );
   if (!data.ok) {
-    document.getElementById('tableMessage').textContent = data.error || 'حذف ناموفق بود.';
+    document.getElementById('tableMessage').textContent =
+      data.error || 'حذف ناموفق بود.';
     return;
   }
-  document.getElementById('tableMessage').textContent = '';
   selectedRowIds.delete(item.rowId);
   await loadData();
 }
 
 async function bulkDeleteRows() {
-  const recordIds = [...selectedRowIds];
-  if (!recordIds.length) return;
-  if (!confirm(
-    `${recordIds.length.toLocaleString('fa-IR')} ردیف برای همیشه حذف شود؟ این کار قابل‌بازگشت نیست.`
+  const ids = [...selectedRowIds];
+  if (!ids.length || !confirm(
+    `${ids.length.toLocaleString('fa-IR')} ردیف برای همیشه حذف شود؟`
   )) return;
-
   const button = document.getElementById('bulkDeleteBtn');
   button.disabled = true;
   const data = await jsonFetch('/api/table/people/bulk-delete', {
     method: 'POST',
-    body: JSON.stringify({record_ids: recordIds}),
+    body: JSON.stringify({record_ids: ids}),
   });
   if (!data.ok) {
     document.getElementById('tableMessage').textContent =
@@ -500,7 +687,6 @@ async function bulkDeleteRows() {
     return;
   }
   selectedRowIds.clear();
-  document.getElementById('tableMessage').textContent = '';
   await loadData();
 }
 
@@ -515,20 +701,41 @@ function clearAllFilters() {
   renderRows();
 }
 
-document.getElementById('globalSearch').oninput = event => {
+document.getElementById('globalSearch').addEventListener('input', event => {
   globalQuery = event.target.value.toLocaleLowerCase('fa');
   renderRows();
-};
+});
 document.getElementById('refreshBtn').onclick = loadData;
 document.getElementById('clearFiltersBtn').onclick = clearAllFilters;
-if (CAN_EDIT) {
+document.getElementById('essentialColumnsBtn').onclick = setRecommendedColumns;
+document.getElementById('allColumnsBtn').onclick = () => {
+  visibleColumns = new Set(allHeaders.map((_, index) => index));
+  saveViewPreferences();
+  buildColumnChooser();
+  buildHeader();
+  renderRows();
+};
+document.getElementById('densityBtn').onclick = () => {
+  document.getElementById('dataTable').classList.toggle('comfortable');
+  saveViewPreferences();
+};
+document.getElementById('wrapBtn').onclick = () => {
+  document.getElementById('dataTable').classList.toggle('wrap-cells');
+  saveViewPreferences();
+};
+document.getElementById('fullscreenBtn').onclick = () => {
+  document.body.classList.toggle('table-fullscreen');
+};
+if (CAN_DELETE) {
   document.getElementById('bulkDeleteBtn').onclick = bulkDeleteRows;
 }
 document.addEventListener('click', event => {
   const dropdown = document.getElementById('filterDropdown');
-  if (!dropdown.classList.contains('hidden') &&
-      !dropdown.contains(event.target) &&
-      !event.target.classList.contains('col-filter-btn')) {
+  if (
+    !dropdown.classList.contains('hidden')
+    && !dropdown.contains(event.target)
+    && !event.target.classList.contains('col-filter-btn')
+  ) {
     dropdown.classList.add('hidden');
   }
 });

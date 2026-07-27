@@ -1,5 +1,6 @@
 """مدیریت thread-safe فایل اکسل به‌عنوان پایگاه‌دادهٔ محلی."""
 import os
+import tempfile
 import threading
 import uuid
 from collections import defaultdict
@@ -32,6 +33,14 @@ HEADER_EXIT_TIME = "ساعت خروج"
 HEADER_STATUS = "وضعیت OCR"
 HEADER_MODEL = "مدل استفاده‌شده"
 HEADER_CONFIDENCE = "درصد اطمینان"
+HEADER_INPUT_TOKENS = "توکن ورودی"
+HEADER_OUTPUT_TOKENS = "توکن خروجی"
+HEADER_CACHE_TOKENS = "توکن کش‌خوانی"
+HEADER_CACHE_WRITE_TOKENS = "توکن کش‌نویسی"
+HEADER_THINKING_TOKENS = "توکن تفکر"
+HEADER_TOTAL_TOKENS = "مجموع توکن مصرفی"
+HEADER_ESTIMATED_COST = "هزینه برآوردی (دلار)"
+HEADER_USAGE_ATTEMPTS = "تعداد پاسخ‌های محاسبه‌شده"
 HEADER_NOTES = "توضیحات"
 HEADER_RAW_RESPONSE = "پاسخ کامل مدل"
 HEADER_FILENAME = "نام فایل عکس"
@@ -39,6 +48,8 @@ HEADER_CREATED_AT = "تاریخ و ساعت ایجاد عکس"
 HEADER_PROCESSED_AT = "زمان پردازش"
 HEADER_RECORD_ID = "شناسه داخلی رکورد"
 HEADER_SOURCE_PATH = "مسیر فایل عکس"
+HEADER_ORIGINAL_FILENAME = "نام فایل اصلی"
+HEADER_ORIGINAL_SOURCE_PATH = "مسیر فایل اصلی"
 
 PEOPLE_HEADERS = [
     HEADER_FIRST_NAME,
@@ -55,13 +66,26 @@ PEOPLE_HEADERS = [
     HEADER_STATUS,
     HEADER_MODEL,
     HEADER_CONFIDENCE,
+    HEADER_INPUT_TOKENS,
+    HEADER_OUTPUT_TOKENS,
+    HEADER_CACHE_TOKENS,
+    HEADER_CACHE_WRITE_TOKENS,
+    HEADER_THINKING_TOKENS,
+    HEADER_TOTAL_TOKENS,
+    HEADER_ESTIMATED_COST,
+    HEADER_USAGE_ATTEMPTS,
     HEADER_NOTES,
     HEADER_RAW_RESPONSE,
     HEADER_FILENAME,
     HEADER_CREATED_AT,
     HEADER_PROCESSED_AT,
 ]
-INTERNAL_HEADERS = [HEADER_RECORD_ID, HEADER_SOURCE_PATH]
+INTERNAL_HEADERS = [
+    HEADER_RECORD_ID,
+    HEADER_SOURCE_PATH,
+    HEADER_ORIGINAL_FILENAME,
+    HEADER_ORIGINAL_SOURCE_PATH,
+]
 HEADERS = PEOPLE_HEADERS + INTERNAL_HEADERS
 SUMMARY_HEADERS = ["تاریخ (شمسی)", HEADER_GROUP, HEADER_GENDER, "تعداد افراد حاضر"]
 
@@ -75,6 +99,27 @@ GENDER_UNKNOWN = "نامشخص"
 GENDER_TOTAL = "جمع کل"
 
 _lock = threading.RLock()
+
+
+def _save_workbook_atomic(workbook, excel_path: str):
+    """فایل کامل را کنار مقصد می‌سازد و فقط پس از موفقیت جایگزین می‌کند."""
+    parent = os.path.dirname(os.path.abspath(excel_path))
+    os.makedirs(parent, exist_ok=True)
+    descriptor, temporary_path = tempfile.mkstemp(
+        prefix=os.path.basename(excel_path) + ".",
+        suffix=".xlsx",
+        dir=parent,
+    )
+    os.close(descriptor)
+    try:
+        workbook.save(temporary_path)
+        os.replace(temporary_path, excel_path)
+    finally:
+        if os.path.exists(temporary_path):
+            try:
+                os.remove(temporary_path)
+            except OSError:
+                pass
 
 
 def _cell_to_display(value):
@@ -137,7 +182,9 @@ def _ensure_workbook_unlocked(excel_path: str):
         os.makedirs(parent, exist_ok=True)
 
     if os.path.exists(excel_path):
-        workbook = load_workbook(excel_path)
+        # لینک‌های خارجی برای این پایگاه داده کاربرد ندارند و برای جلوگیری
+        # از حفظ ارجاع ناخواسته به منابع بیرونی حذف می‌شوند.
+        workbook = load_workbook(excel_path, keep_links=False)
     else:
         workbook = Workbook()
         workbook.active.title = SHEET_PEOPLE
@@ -154,7 +201,7 @@ def _ensure_workbook_unlocked(excel_path: str):
 def ensure_workbook_schema(excel_path: str):
     with _lock:
         workbook, _worksheet, _mapping = _ensure_workbook_unlocked(excel_path)
-        workbook.save(excel_path)
+        _save_workbook_atomic(workbook, excel_path)
         workbook.close()
 
 
@@ -174,7 +221,10 @@ def get_existing_records(excel_path: str) -> dict:
             workbook, worksheet, mapping = _ensure_workbook_unlocked(excel_path)
             records = {}
             for row in worksheet.iter_rows(min_row=2, values_only=True):
-                filename = _value(row, mapping, HEADER_FILENAME)
+                filename = (
+                    _value(row, mapping, HEADER_ORIGINAL_FILENAME)
+                    or _value(row, mapping, HEADER_FILENAME)
+                )
                 if not filename:
                     continue
                 records[str(filename)] = {
@@ -193,7 +243,7 @@ def get_existing_records(excel_path: str) -> dict:
                     "model_used": _value(row, mapping, HEADER_MODEL),
                     "confidence_percent": _value(row, mapping, HEADER_CONFIDENCE),
                 }
-            workbook.save(excel_path)
+            _save_workbook_atomic(workbook, excel_path)
             workbook.close()
             return records
         except Exception as exc:
@@ -222,6 +272,18 @@ def append_records(excel_path: str, records: list):
                 HEADER_STATUS: record.get("ocr_status", ""),
                 HEADER_MODEL: record.get("model_used", ""),
                 HEADER_CONFIDENCE: record.get("confidence_percent", 0),
+                HEADER_INPUT_TOKENS: record.get("input_tokens", 0),
+                HEADER_OUTPUT_TOKENS: record.get("output_tokens", 0),
+                HEADER_CACHE_TOKENS: record.get("cache_tokens", 0),
+                HEADER_CACHE_WRITE_TOKENS: record.get(
+                    "cache_write_tokens", 0
+                ),
+                HEADER_THINKING_TOKENS: record.get("thinking_tokens", 0),
+                HEADER_TOTAL_TOKENS: record.get("total_tokens", 0),
+                HEADER_ESTIMATED_COST: record.get(
+                    "estimated_cost_usd", ""
+                ),
+                HEADER_USAGE_ATTEMPTS: record.get("usage_attempts", 0),
                 HEADER_NOTES: record.get("notes", ""),
                 HEADER_RAW_RESPONSE: record.get("raw_response", ""),
                 HEADER_FILENAME: record.get("filename", ""),
@@ -230,11 +292,17 @@ def append_records(excel_path: str, records: list):
                 HEADER_RECORD_ID: record.get("record_id") or uuid.uuid4().hex,
                 HEADER_SOURCE_PATH: os.path.abspath(record.get("source_path", ""))
                 if record.get("source_path") else "",
+                HEADER_ORIGINAL_FILENAME: record.get(
+                    "original_filename", record.get("filename", "")
+                ),
+                HEADER_ORIGINAL_SOURCE_PATH: os.path.abspath(
+                    record.get("original_source_path", "")
+                ) if record.get("original_source_path") else "",
             }
             for header, value in values.items():
                 _write_cell(worksheet.cell(row=row_idx, column=mapping[header]), value)
 
-        workbook.save(excel_path)
+        _save_workbook_atomic(workbook, excel_path)
         workbook.close()
         logger.debug(f"{len(records)} ردیف به اکسل اضافه شد ({excel_path})")
 
@@ -277,7 +345,7 @@ def update_person_record(excel_path: str, record_id: str, changes: dict):
                 return False, "رکورد پیدا نشد؛ جدول را بروزرسانی کنید."
             for header, value in cleaned.items():
                 _write_cell(worksheet.cell(row=row_idx, column=mapping[header]), value)
-            workbook.save(excel_path)
+            _save_workbook_atomic(workbook, excel_path)
             workbook.close()
             rebuild_summary_sheet(excel_path)
             return True, "ردیف بروزرسانی شد."
@@ -333,7 +401,7 @@ def delete_person_records(excel_path: str, record_ids: list):
 
             for row_idx in sorted(rows_by_id.values(), reverse=True):
                 worksheet.delete_rows(row_idx, 1)
-            workbook.save(excel_path)
+            _save_workbook_atomic(workbook, excel_path)
             workbook.close()
             rebuild_summary_sheet(excel_path)
             count = len(rows_by_id)
@@ -359,7 +427,7 @@ def get_person_image_path(excel_path: str, record_id: str, fallback_folder: str 
             filename = worksheet.cell(
                 row=row_idx, column=mapping[HEADER_FILENAME]
             ).value
-            workbook.save(excel_path)
+            _save_workbook_atomic(workbook, excel_path)
             workbook.close()
             if source_path and os.path.isfile(str(source_path)):
                 return os.path.abspath(str(source_path))
@@ -466,7 +534,7 @@ def rebuild_summary_sheet(excel_path: str):
             ):
                 summary.append([date_str, group_name, gender, count])
 
-            workbook.save(excel_path)
+            _save_workbook_atomic(workbook, excel_path)
             workbook.close()
             logger.info(
                 f"شیت خلاصه بازسازی شد: {considered} نفر لحاظ شد، "
@@ -508,7 +576,7 @@ def read_sheet_as_table(excel_path: str, sheet_name: str):
                     ).value or ""))
 
             visible_headers = [headers[column - 1] for column in visible_columns]
-            workbook.save(excel_path)
+            _save_workbook_atomic(workbook, excel_path)
             workbook.close()
             return {
                 "headers": visible_headers,

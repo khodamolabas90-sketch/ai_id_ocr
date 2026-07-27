@@ -1,19 +1,19 @@
 @echo off
 REM این فایل را روی ویندوز و داخل همین پوشه اجرا کنید تا فایل exe ساخته شود.
-REM پیش‌نیاز: پایتون ۳٫۱۰ به بالا نصب باشد.
+REM پیش‌نیاز: پایتون ۳٫۱۱ به بالا نصب باشد.
 
 echo در حال نصب پکیج‌های مورد نیاز...
-pip install -r requirements.txt
+python -m pip install -r requirements-build.txt
 
 echo در حال ساخت فایل exe...
-pyinstaller --noconfirm --onefile --console ^
+python -m PyInstaller --noconfirm --onefile --console ^
   --name "IDOcrApp" ^
   --add-data "templates;templates" ^
   --add-data "static;static" ^
   --hidden-import "tkinter" ^
-  --collect-all google.genai ^
   --collect-all openai ^
   --collect-all anthropic ^
+  --collect-all waitress ^
   --collect-all pillow_heif ^
   --collect-all jdatetime ^
   app.py

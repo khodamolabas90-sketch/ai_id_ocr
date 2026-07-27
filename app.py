@@ -4,14 +4,17 @@
 """
 import concurrent.futures
 import os
+import secrets
 import sys
 import threading
 import uuid
 import webbrowser
-from datetime import datetime
+from copy import deepcopy
+from datetime import datetime, timedelta
 
 from flask import (
     Flask,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -22,6 +25,7 @@ from flask import (
 
 import applog
 import auth
+import billing_tracker
 import config
 import excel_manager
 import image_metadata
@@ -31,6 +35,7 @@ import model_exchange_log
 import native_dialogs
 import network_info
 import ocr_fields
+import role_manager
 import users
 from llm_providers.common import CreditExhausted, OperationCancelled
 
@@ -51,8 +56,12 @@ app = Flask(
 )
 app.secret_key = config.get_or_create_secret_key()
 app.config.update(
+    SESSION_COOKIE_NAME="ai_id_ocr_session",
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("ID_OCR_HTTPS", "0") == "1",
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    MAX_CONTENT_LENGTH=1024 * 1024,
 )
 
 JOBS = {}
@@ -62,23 +71,48 @@ ACTIVE_JOB = {"id": None}
 ACTIVE_JOB_LOCK = threading.Lock()
 
 
+def shutdown_executor(executor, *, wait: bool):
+    """cancel_futures در Python 3.9 اضافه شد؛ مسیر سازگار با 3.8/Win7."""
+    if executor is None:
+        return
+    try:
+        executor.shutdown(wait=wait, cancel_futures=True)
+    except TypeError:
+        executor.shutdown(wait=wait)
+
+
 @app.after_request
 def set_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=(), payment=()"
+    )
+    nonce = getattr(g, "csp_nonce", "")
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src https://fonts.gstatic.com; "
-        "script-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:;"
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; "
+        "style-src 'self' 'unsafe-inline'; "
+        f"script-src 'self' 'nonce-{nonce}'; "
+        "connect-src 'self'; img-src 'self' data:; object-src 'none';"
     )
     return response
 
 
 @app.before_request
 def check_setup_and_csrf():
+    g.csp_nonce = secrets.token_urlsafe(24)
+    # جلوگیری از DNS rebinding/Host header abuse علیه سرویس محلی. سرور عمداً
+    # فقط با این دو نام در دسترس است و هر Host دیگری اشتباه پیکربندی محسوب
+    # می‌شود.
+    request_host = str(request.host or "").split(":", 1)[0].lower()
+    if request_host not in {"127.0.0.1", "localhost"}:
+        return jsonify({
+            "ok": False,
+            "error": "Host درخواست برای سرویس محلی معتبر نیست.",
+        }), 400
     # اگر هنوز هیچ کاربری ساخته نشده، همه‌چیز به صفحه راه‌اندازی اولیه هدایت می‌شود
     if not users.users_exist():
         if request.endpoint not in ("setup", "static"):
@@ -88,6 +122,11 @@ def check_setup_and_csrf():
     csrf_result = auth.csrf_protect()
     if csrf_result is not None:
         return csrf_result
+
+
+@app.context_processor
+def inject_security_context():
+    return {"csp_nonce": getattr(g, "csp_nonce", "")}
 
 
 def list_images(folder_path: str):
@@ -114,6 +153,7 @@ def setup():
         ok, msg = users.create_initial_admin(username, password)
         if not ok:
             return jsonify({"ok": False, "error": msg}), 400
+        session.permanent = True
         session["username"] = username
         session["role"] = "admin"
         logger.info(f"کاربر ادمین اولیه «{username}» ایجاد شد.")
@@ -132,9 +172,12 @@ def login():
             logger.warning(f"تلاش ورود ناموفق برای کاربر «{username}»")
             return jsonify({"ok": False, "error": msg}), 401
         session.clear()
+        session.permanent = True
         session["username"] = username
         session["role"] = role
-        logger.info(f"کاربر «{username}» ({users.ROLE_LABELS_FA.get(role)}) وارد شد.")
+        logger.info(
+            f"کاربر «{username}» ({role_manager.role_label(role)}) وارد شد."
+        )
         return jsonify({"ok": True, "role": role})
     if auth.current_user():
         return redirect(url_for("index"))
@@ -174,20 +217,20 @@ def account():
 # ---------------------------------------------------------------------------
 
 @app.route("/admin/users", methods=["GET"])
-@auth.role_required("admin")
+@auth.any_permission_required("manage_users", "manage_roles")
 def admin_users_page():
     return render_template(
         "users.html",
         user=auth.current_user(),
         users_list=users.list_users(),
-        roles=users.ROLES,
-        role_labels=users.ROLE_LABELS_FA,
+        roles=role_manager.list_roles(),
+        permission_definitions=role_manager.PERMISSION_DEFINITIONS,
         csrf_token=auth.get_csrf_token(),
     )
 
 
 @app.route("/api/users", methods=["GET", "POST"])
-@auth.role_required("admin")
+@auth.permission_required("manage_users")
 def api_users():
     if request.method == "POST":
         data = request.get_json(force=True)
@@ -201,7 +244,7 @@ def api_users():
 
 
 @app.route("/api/users/<username>", methods=["DELETE"])
-@auth.role_required("admin")
+@auth.permission_required("manage_users")
 def api_delete_user(username):
     ok, msg = users.delete_user(username)
     if ok:
@@ -210,7 +253,7 @@ def api_delete_user(username):
 
 
 @app.route("/api/users/<username>/role", methods=["POST"])
-@auth.role_required("admin")
+@auth.permission_required("manage_users")
 def api_set_role(username):
     data = request.get_json(force=True)
     ok, msg = users.set_role(username, data.get("role", ""))
@@ -220,13 +263,72 @@ def api_set_role(username):
 
 
 @app.route("/api/users/<username>/reset_password", methods=["POST"])
-@auth.role_required("admin")
+@auth.permission_required("manage_users")
 def api_reset_password(username):
     data = request.get_json(force=True)
     ok, msg = users.set_password(username, data.get("new_password", ""))
     if ok:
         logger.info(f"رمز عبور کاربر «{username}» توسط ادمین بازنشانی شد.")
     return jsonify({"ok": ok, "error": None if ok else msg})
+
+
+@app.route("/api/roles", methods=["GET", "POST"])
+@auth.permission_required("manage_roles")
+def api_roles():
+    if request.method == "GET":
+        return jsonify({
+            "ok": True,
+            "roles": role_manager.list_roles(),
+            "permissions": list(role_manager.PERMISSION_DEFINITIONS),
+        })
+    data = request.get_json(force=True) or {}
+    ok, message = role_manager.create_role(
+        data.get("key", ""),
+        data.get("label", ""),
+        data.get("permissions", []),
+    )
+    if ok:
+        logger.warning(
+            f"نقش «{data.get('key')}» توسط "
+            f"«{auth.current_user()['username']}» ایجاد شد."
+        )
+    return jsonify({
+        "ok": ok,
+        "error": None if ok else message,
+        "message": message,
+    }), (200 if ok else 400)
+
+
+@app.route("/api/roles/<role_key>", methods=["PATCH", "DELETE"])
+@auth.permission_required("manage_roles")
+def api_modify_role(role_key):
+    if request.method == "DELETE":
+        if users.count_users_with_role(role_key):
+            return jsonify({
+                "ok": False,
+                "error": (
+                    "این نقش هنوز به یک یا چند کاربر اختصاص دارد؛ ابتدا "
+                    "نقش آن کاربران را تغییر دهید."
+                ),
+            }), 400
+        ok, message = role_manager.delete_role(role_key)
+    else:
+        data = request.get_json(force=True) or {}
+        ok, message = role_manager.update_role(
+            role_key,
+            data.get("label", ""),
+            data.get("permissions", []),
+        )
+    if ok:
+        logger.warning(
+            f"نقش «{role_key}» توسط "
+            f"«{auth.current_user()['username']}» تغییر کرد."
+        )
+    return jsonify({
+        "ok": ok,
+        "error": None if ok else message,
+        "message": message,
+    }), (200 if ok else 400)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +340,17 @@ def api_reset_password(username):
 def index():
     settings = config.load_settings()
     user = auth.current_user()
+    ui_settings = deepcopy(settings)
+    api_key_hints = {}
+    for provider_id, provider_settings in ui_settings.get(
+        "providers", {}
+    ).items():
+        secret_value = str(provider_settings.get("api_key", ""))
+        api_key_hints[provider_id] = (
+            f"کلید تنظیم شده (پایان: {secret_value[-4:]})"
+            if secret_value else "کلیدی تنظیم نشده است"
+        )
+        provider_settings["api_key"] = ""
     active_fields = llm_providers.common.active_extraction_fields(
         settings.get("active_extraction_fields")
     )
@@ -251,21 +364,28 @@ def index():
     )
     with ACTIVE_JOB_LOCK:
         active_job_id = ACTIVE_JOB["id"]
+    budget_statuses = billing_tracker.all_provider_statuses(settings)
     return render_template(
         "index.html",
-        settings=settings,
+        settings=ui_settings,
         providers=llm_providers.list_providers_for_ui(),
         prompt_editor_text=prompt_editor_text,
         prompt_is_automatic=prompt_is_automatic,
         extraction_fields=ocr_fields.fields_for_ui(),
         user=user,
         active_job_id=active_job_id,
+        budget_statuses=budget_statuses,
+        budget_status_map={
+            item["provider"]: item for item in budget_statuses
+        },
+        best_gemini_hours=billing_tracker.best_hours("gemini"),
+        api_key_hints=api_key_hints,
         csrf_token=auth.get_csrf_token(),
     )
 
 
 @app.route("/save_settings", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("manage_settings")
 def save_settings():
     data = request.get_json(force=True) or {}
     if not isinstance(data, dict):
@@ -383,12 +503,63 @@ def save_settings():
             ),
             current.get("providers", {}).get(provider_id, {}).get("model", ""),
         )
+        submitted_api_key = str(submitted.get("api_key", "")).strip()
+        current_api_key = str(
+            current.get("providers", {})
+            .get(provider_id, {})
+            .get("api_key", "")
+        ).strip()
         provider_updates[provider_id] = {
-            "api_key": str(submitted.get(
-                "api_key",
-                current.get("providers", {}).get(provider_id, {}).get("api_key", ""),
-            )).strip(),
+            # ورودی خالی یعنی حفظ کلید موجود؛ کلید هیچ‌گاه دوباره به HTML
+            # فرستاده نمی‌شود.
+            "api_key": submitted_api_key or current_api_key,
             "model": str(first_selected_model).strip(),
+        }
+
+    raw_budgets = data.get(
+        "budget_tracking", current.get("budget_tracking", {})
+    )
+    if not isinstance(raw_budgets, dict):
+        return jsonify({
+            "ok": False,
+            "error": "ساختار تنظیمات کنترل مانده معتبر نیست.",
+        }), 400
+    budget_tracking = {}
+    for provider_id in llm_providers.PROVIDERS:
+        raw_budget = raw_budgets.get(provider_id, {})
+        if not isinstance(raw_budget, dict):
+            return jsonify({
+                "ok": False,
+                "error": f"تنظیم ماندهٔ «{provider_id}» معتبر نیست.",
+            }), 400
+        try:
+            starting_balance = float(
+                raw_budget.get("starting_balance_usd", 0)
+            )
+            minimum_balance = float(
+                raw_budget.get("minimum_balance_usd", 0)
+            )
+        except (TypeError, ValueError):
+            return jsonify({
+                "ok": False,
+                "error": "ماندهٔ اولیه و حد توقف باید عددی باشند.",
+            }), 400
+        if (
+            starting_balance < 0
+            or minimum_balance < 0
+            or minimum_balance > starting_balance
+        ):
+            return jsonify({
+                "ok": False,
+                "error": (
+                    "مبالغ نمی‌توانند منفی باشند و حد توقف نباید از "
+                    "ماندهٔ اولیه بیشتر باشد."
+                ),
+            }), 400
+        budget_tracking[provider_id] = {
+            "enabled": bool(raw_budget.get("enabled", False)),
+            "starting_balance_usd": round(starting_balance, 6),
+            "minimum_balance_usd": round(minimum_balance, 6),
         }
 
     media_resolution = str(
@@ -419,11 +590,15 @@ def save_settings():
         "max_retries": max_attempts,
         "gemini_media_resolution": media_resolution,
         "max_output_tokens_per_image": max_output_tokens_per_image,
+        "budget_tracking": budget_tracking,
         "active_extraction_fields": active_extraction_fields,
         "caravan_names": caravan_names,
         "excel_path": data.get("excel_path") or current["excel_path"],
     }
-    if auth.current_user()["role"] == "admin" and "main_prompt" in data:
+    if (
+        "edit_main_prompt" in auth.current_user()["permissions"]
+        and "main_prompt" in data
+    ):
         prompt_is_automatic = data.get("main_prompt_is_automatic", False)
         if not isinstance(prompt_is_automatic, bool):
             return jsonify({
@@ -442,13 +617,13 @@ def save_settings():
             or submitted_prompt.strip() == generated_default
             else submitted_prompt
         )
-    updated = config.save_settings(update)
+    config.save_settings(update)
     logger.info("تنظیمات توسط کاربر بروزرسانی شد.")
-    return jsonify({"ok": True, "settings": updated})
+    return jsonify({"ok": True})
 
 
 @app.route("/api/prompt_preview", methods=["POST"])
-@auth.role_required("admin")
+@auth.permission_required("edit_main_prompt")
 def api_prompt_preview():
     data = request.get_json(force=True) or {}
     if not isinstance(data, dict):
@@ -485,7 +660,7 @@ def api_prompt_preview():
 
 
 @app.route("/browse_folder", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def browse_folder():
     try:
         path = native_dialogs.choose_folder()
@@ -496,7 +671,7 @@ def browse_folder():
 
 
 @app.route("/browse_excel", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("manage_settings")
 def browse_excel():
     try:
         path = native_dialogs.choose_excel_save_path()
@@ -507,18 +682,48 @@ def browse_excel():
 
 
 @app.route("/network_info")
-@auth.role_required("admin", "config")
+@auth.permission_required("view_network")
 def get_network_info():
-    return jsonify(network_info.get_network_info())
+    force = str(request.args.get("refresh", "")).lower() in {
+        "1", "true", "yes"
+    }
+    return jsonify(network_info.get_network_info(force_refresh=force))
 
 
 @app.route("/api/validate_models", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def validate_models():
     settings = config.load_settings()
     timeout = min(45.0, float(settings.get("request_timeout_seconds", 120)))
     result = llm_providers.validate_configuration(settings, timeout_seconds=timeout)
     return jsonify(result), (200 if result["ok"] else 400)
+
+
+@app.route("/api/balance")
+@auth.permission_required("view_api_balance")
+def api_balance():
+    settings = config.load_settings()
+    return jsonify({
+        "ok": True,
+        "statuses": billing_tracker.all_provider_statuses(settings),
+        "best_gemini_hours": billing_tracker.best_hours("gemini"),
+    })
+
+
+@app.route("/api/settings/reset", methods=["POST"])
+@auth.permission_required("reset_settings")
+def api_reset_settings():
+    config.reset_settings()
+    logger.warning(
+        f"تنظیمات توسط «{auth.current_user()['username']}» به پیش‌فرض بازگشت."
+    )
+    return jsonify({
+        "ok": True,
+        "message": (
+            "تنظیمات پردازش به مقادیر اولیه بازگشت. کاربران، نقش‌ها، "
+            "اکسل و دفترکل مصرف حذف نشدند."
+        ),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +853,24 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                     raw_response=exc.raw_response,
                     active_fields=active_fields,
                 )
+                allocations = billing_tracker.allocate_usage_to_rows(
+                    exc.usage_summary,
+                    exc.cost_usd if exc.cost_complete else None,
+                    len(batch),
+                )
+                for index, prepared in enumerate(batch):
+                    allocation = allocations[index]
+                    ocr_results[prepared.image_id].update({
+                        **{
+                            key: allocation.get(key, 0)
+                            for key in billing_tracker.USAGE_KEYS
+                        },
+                        "estimated_cost_usd": (
+                            allocation.get("estimated_cost_usd", "")
+                            if exc.cost_complete else ""
+                        ),
+                        "usage_attempts": exc.usage_attempts,
+                    })
                 job["log"].append(
                     "⛔ همهٔ مدل‌های اولویت‌بندی‌شده برای یک دسته ناموفق بودند."
                 )
@@ -675,7 +898,11 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                 records.append({
                     **meta,
                     **fields,
-                    "source_path": prepared.source_path,
+                    # فایل قابل مشاهده و قابل ارسال، همان JPEG فشرده‌شده است.
+                    "filename": os.path.basename(prepared.upload_path),
+                    "source_path": os.path.abspath(prepared.upload_path),
+                    "original_filename": prepared.original_filename,
+                    "original_source_path": prepared.source_path,
                 })
                 with job_lock:
                     job["processed"] += 1
@@ -750,6 +977,8 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                 excel_manager.append_records(excel_path, [{
                     **meta,
                     **fields,
+                    "original_filename": meta.get("filename", ""),
+                    "original_source_path": os.path.abspath(source_path),
                     "source_path": os.path.abspath(source_path),
                 }])
                 preparation_errors += 1
@@ -772,7 +1001,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
         if pending_batch:
             submit_batch(pending_batch)
         drain_completed(block=True, drain_all=True)
-        executor.shutdown(wait=True)
+        shutdown_executor(executor, wait=True)
 
         excel_manager.rebuild_summary_sheet(excel_path)
         job["finished"] = True
@@ -787,7 +1016,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
     except CreditExhausted as exc:
         cancel_event.set()
         if executor:
-            executor.shutdown(wait=False, cancel_futures=True)
+            shutdown_executor(executor, wait=False)
         message = (
             "اعتبار/موجودی API در حین پردازش تمام شد؛ همهٔ ارسال‌های جدید "
             f"فوراً متوقف شدند. جزئیات سرویس: {exc}"
@@ -803,12 +1032,12 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
         job["log"].append(str(exc))
         job["finished"] = True
         if executor:
-            executor.shutdown(wait=False, cancel_futures=True)
+            shutdown_executor(executor, wait=False)
         excel_manager.rebuild_summary_sheet(settings.get("excel_path"))
     except Exception as exc:
         cancel_event.set()
         if executor:
-            executor.shutdown(wait=False, cancel_futures=True)
+            shutdown_executor(executor, wait=False)
         logger.error(f"اجرای پردازش با خطای غیرمنتظره متوقف شد: {exc}")
         job["error"] = str(exc)
         job["finished"] = True
@@ -821,7 +1050,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
 
 
 @app.route("/check_folder", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def check_folder():
     data = request.get_json(force=True)
     folder_path = data.get("folder_path", "").strip()
@@ -843,7 +1072,7 @@ def check_folder():
 
 
 @app.route("/start", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def start_job():
     data = request.get_json(force=True)
     folder_path = data.get("folder_path", "").strip()
@@ -922,7 +1151,7 @@ def start_job():
 
 
 @app.route("/current_job")
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def current_job():
     with ACTIVE_JOB_LOCK:
         job_id = ACTIVE_JOB["id"]
@@ -932,7 +1161,7 @@ def current_job():
 
 
 @app.route("/status/<job_id>")
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def job_status(job_id):
     job = JOBS.get(job_id)
     if not job:
@@ -941,7 +1170,7 @@ def job_status(job_id):
 
 
 @app.route("/cancel/<job_id>", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("run_ocr")
 def cancel_job(job_id):
     job = JOBS.get(job_id)
     if not job:
@@ -955,7 +1184,7 @@ def cancel_job(job_id):
     executor = JOB_EXECUTORS.get(job_id)
     if executor:
         try:
-            executor.shutdown(wait=False, cancel_futures=True)
+            shutdown_executor(executor, wait=False)
         except Exception as e:
             logger.warning(f"توقف اجباری اجراکننده با خطا مواجه شد: {e}")
 
@@ -965,20 +1194,20 @@ def cancel_job(job_id):
 
 
 @app.route("/system_log")
-@auth.role_required("admin", "config")
+@auth.permission_required("view_system_log")
 def system_log():
     return jsonify({"ok": True, "lines": applog.get_recent_logs(400)})
 
 
 @app.route("/clear_log", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("clear_system_log")
 def clear_log():
     applog.clear_logs()
     return jsonify({"ok": True})
 
 
 @app.route("/view/model-log")
-@auth.role_required("admin", "config")
+@auth.permission_required("view_model_log")
 def view_model_log():
     return render_template(
         "model_log.html",
@@ -988,7 +1217,7 @@ def view_model_log():
 
 
 @app.route("/api/model-log")
-@auth.role_required("admin", "config")
+@auth.permission_required("view_model_log")
 def api_model_log():
     try:
         after_id = int(request.args.get("after", 0))
@@ -1001,7 +1230,7 @@ def api_model_log():
 
 
 @app.route("/api/model-log/clear", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("clear_model_log")
 def clear_model_log():
     model_exchange_log.clear_events()
     return jsonify({"ok": True})
@@ -1012,7 +1241,7 @@ def clear_model_log():
 # ---------------------------------------------------------------------------
 
 @app.route("/view/people")
-@auth.role_required("admin", "config", "monitor")
+@auth.permission_required("view_people")
 def view_people():
     user = auth.current_user()
     return render_template(
@@ -1021,13 +1250,15 @@ def view_people():
         api_url="/api/table/people",
         user=user,
         is_people=True,
-        editable=user["role"] in ("admin", "config"),
+        editable="edit_people" in user["permissions"],
+        deletable="delete_people" in user["permissions"],
+        can_open_images="open_images" in user["permissions"],
         csrf_token=auth.get_csrf_token(),
     )
 
 
 @app.route("/view/summary")
-@auth.role_required("admin", "config", "monitor")
+@auth.permission_required("view_summary")
 def view_summary():
     return render_template(
         "view_table.html",
@@ -1036,19 +1267,21 @@ def view_summary():
         user=auth.current_user(),
         is_people=False,
         editable=False,
+        deletable=False,
+        can_open_images=False,
         csrf_token=auth.get_csrf_token(),
     )
 
 
 @app.route("/api/table/people")
-@auth.role_required("admin", "config", "monitor")
+@auth.permission_required("view_people")
 def api_table_people():
     settings = config.load_settings()
     return jsonify({"ok": True, **excel_manager.read_sheet_as_table(settings["excel_path"], excel_manager.SHEET_PEOPLE)})
 
 
 @app.route("/api/table/summary")
-@auth.role_required("admin", "config", "monitor")
+@auth.permission_required("view_summary")
 def api_table_summary():
     settings = config.load_settings()
     excel_path = settings["excel_path"]
@@ -1057,7 +1290,7 @@ def api_table_summary():
 
 
 @app.route("/api/table/people/bulk-delete", methods=["POST"])
-@auth.role_required("admin", "config")
+@auth.permission_required("delete_people")
 def api_bulk_delete_people():
     data = request.get_json(force=True) or {}
     settings = config.load_settings()
@@ -1077,23 +1310,10 @@ def api_bulk_delete_people():
     }), (200 if ok else 400)
 
 
-@app.route("/api/table/people/<record_id>", methods=["PATCH", "DELETE"])
-@auth.role_required("admin", "config")
-def api_modify_person(record_id):
+@app.route("/api/table/people/<record_id>", methods=["PATCH"])
+@auth.permission_required("edit_people")
+def api_edit_person(record_id):
     settings = config.load_settings()
-    if request.method == "DELETE":
-        ok, message = excel_manager.delete_person_record(
-            settings["excel_path"], record_id
-        )
-        if ok:
-            logger.warning(
-                f"رکورد «{record_id}» توسط کاربر «{auth.current_user()['username']}» "
-                "به‌صورت دائمی حذف شد."
-            )
-        return jsonify({"ok": ok, "error": None if ok else message, "message": message}), (
-            200 if ok else 400
-        )
-
     data = request.get_json(force=True) or {}
     ok, message = excel_manager.update_person_record(
         settings["excel_path"], record_id, data.get("changes") or {}
@@ -1107,8 +1327,27 @@ def api_modify_person(record_id):
     )
 
 
+@app.route("/api/table/people/<record_id>", methods=["DELETE"])
+@auth.permission_required("delete_people")
+def api_delete_person(record_id):
+    settings = config.load_settings()
+    ok, message = excel_manager.delete_person_record(
+        settings["excel_path"], record_id
+    )
+    if ok:
+        logger.warning(
+            f"رکورد «{record_id}» توسط کاربر "
+            f"«{auth.current_user()['username']}» به‌صورت دائمی حذف شد."
+        )
+    return jsonify({
+        "ok": ok,
+        "error": None if ok else message,
+        "message": message,
+    }), (200 if ok else 400)
+
+
 @app.route("/api/table/people/<record_id>/open-image", methods=["POST"])
-@auth.role_required("admin", "config", "monitor")
+@auth.permission_required("open_images")
 def api_person_image(record_id):
     settings = config.load_settings()
     path = excel_manager.get_person_image_path(
@@ -1142,6 +1381,15 @@ def open_browser():
 
 
 if __name__ == "__main__":
+    from waitress import serve
+
     logger.info("=== برنامه در حال اجراست ===")
     threading.Timer(1.2, open_browser).start()
-    app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
+    serve(
+        app,
+        host="127.0.0.1",
+        port=5000,
+        threads=8,
+        channel_timeout=180,
+        clear_untrusted_proxy_headers=True,
+    )

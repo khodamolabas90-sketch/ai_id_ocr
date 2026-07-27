@@ -6,8 +6,9 @@
 import secrets
 from functools import wraps
 
-from flask import session, redirect, url_for, request, jsonify, abort
+from flask import abort, jsonify, redirect, request, session, url_for
 
+import role_manager
 import users
 
 
@@ -20,18 +21,33 @@ def get_csrf_token() -> str:
 def csrf_protect():
     """در before_request برای متدهای تغییردهنده فراخوانی می‌شود."""
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-        # مسیرهای ورود/راه‌اندازی اولیه هنوز نشست معتبر ندارند
-        if request.endpoint in ("login", "setup"):
-            return None
-        token = request.headers.get("X-CSRF-Token") or (request.get_json(silent=True) or {}).get("_csrf")
-        if not token or token != session.get("csrf_token"):
+        token = request.headers.get("X-CSRF-Token") or (
+            request.get_json(silent=True) or {}
+        ).get("_csrf")
+        expected = session.get("csrf_token")
+        if (
+            not isinstance(token, str)
+            or not isinstance(expected, str)
+            or not secrets.compare_digest(token, expected)
+        ):
             return jsonify({"ok": False, "error": "توکن امنیتی نامعتبر است. صفحه را رفرش کنید."}), 403
     return None
 
 
 def current_user():
-    if "username" in session and "role" in session:
-        return {"username": session["username"], "role": session["role"]}
+    username = session.get("username")
+    if username:
+        role = users.get_user_role(username)
+        if role and role_manager.role_exists(role):
+            if session.get("role") != role:
+                session["role"] = role
+            return {
+                "username": username,
+                "role": role,
+                "role_label": role_manager.role_label(role),
+                "permissions": sorted(role_manager.permissions_for_role(role)),
+            }
+        session.clear()
     return None
 
 
@@ -61,4 +77,57 @@ def role_required(*allowed_roles):
                 abort(403)
             return view_func(*args, **kwargs)
         return wrapper
+    return decorator
+
+
+def permission_required(*required_permissions):
+    """مسیر را بر پایهٔ مجوزهای نقش جاری محافظت می‌کند."""
+    required = frozenset(required_permissions)
+
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapper(*args, **kwargs):
+            user = current_user()
+            if not user:
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({"ok": False, "error": "ابتدا وارد شوید."}), 401
+                return redirect(url_for("login", next=request.path))
+            permissions = frozenset(user.get("permissions") or [])
+            if not required.issubset(permissions):
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({
+                        "ok": False,
+                        "error": "شما مجوز لازم برای این عملیات را ندارید.",
+                    }), 403
+                abort(403)
+            return view_func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+def any_permission_required(*allowed_permissions):
+    """داشتن حداقل یکی از مجوزهای داده‌شده را الزامی می‌کند."""
+    allowed = frozenset(allowed_permissions)
+
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapper(*args, **kwargs):
+            user = current_user()
+            if not user:
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({"ok": False, "error": "ابتدا وارد شوید."}), 401
+                return redirect(url_for("login", next=request.path))
+            if not (allowed & frozenset(user.get("permissions") or [])):
+                if request.path.startswith("/api/") or request.is_json:
+                    return jsonify({
+                        "ok": False,
+                        "error": "شما مجوز لازم برای این عملیات را ندارید.",
+                    }), 403
+                abort(403)
+            return view_func(*args, **kwargs)
+
+        return wrapper
+
     return decorator

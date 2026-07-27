@@ -3,33 +3,38 @@
 <head>
 <meta charset="UTF-8">
 <title>استخراج اطلاعات هویتی از عکس با هوش مصنوعی</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <div class="container">
   <div class="top-nav">
     <div>
-      <button type="button" class="secondary" onclick="window.open('/view/people','_blank')">مشاهده جدول افراد</button>
-      <button type="button" class="secondary" onclick="window.open('/view/summary','_blank')">مشاهده خلاصه گروه‌ها</button>
-      {% if user.role in ['admin', 'config'] %}
-      <button type="button" class="secondary" onclick="window.open('/view/model-log','_blank')">لاگ تبادل مدل</button>
+      {% if 'view_people' in user.permissions %}
+      <a class="button-link secondary" href="/view/people" target="_blank"
+         rel="noopener">جدول افراد</a>
       {% endif %}
-      {% if user.role == 'admin' %}
-      <a href="/admin/users"><button type="button" class="secondary">مدیریت کاربران</button></a>
+      {% if 'view_summary' in user.permissions %}
+      <a class="button-link secondary" href="/view/summary" target="_blank"
+         rel="noopener">خلاصه گروه‌ها</a>
+      {% endif %}
+      {% if 'view_model_log' in user.permissions %}
+      <a class="button-link secondary" href="/view/model-log" target="_blank"
+         rel="noopener">لاگ تبادل مدل</a>
+      {% endif %}
+      {% if 'manage_users' in user.permissions or 'manage_roles' in user.permissions %}
+      <a class="button-link secondary" href="/admin/users">کاربران و نقش‌ها</a>
       {% endif %}
     </div>
     <div>
-      <span class="msg">{{ user.username }} ({{ 'ادمین' if user.role=='admin' else ('پیکربندی' if user.role=='config' else 'مانیتورینگ') }})</span>
-      <a href="/account"><button type="button" class="secondary">حساب کاربری</button></a>
+      <span class="user-badge">{{ user.username }} — {{ user.role_label }}</span>
+      <a class="button-link secondary" href="/account">حساب کاربری</a>
       <button type="button" class="danger" id="logoutBtn">خروج</button>
     </div>
   </div>
 
   <h1>استخراج اطلاعات هویتی از عکس (OCR چند-پرووایدری)</h1>
 
-  {% if user.role in ['admin', 'config'] %}
+  {% if 'manage_settings' in user.permissions %}
   <section class="card">
     <h2>۱. تنظیمات هوش مصنوعی و پردازش</h2>
 
@@ -65,7 +70,38 @@
       <h3>{{ p.label }}</h3>
       <label>کلید API — {{ p.label }}</label>
       <input type="password" class="provider-api-key" data-provider="{{ p.id }}"
-             value="{{ settings.providers.get(p.id, {}).get('api_key', '') }}">
+             value="" autocomplete="new-password"
+             placeholder="{{ api_key_hints.get(p.id, '') }}">
+      <p class="hint">برای حفظ کلید فعلی این ورودی را خالی بگذارید.</p>
+
+      {% set provider_budget = settings.get('budget_tracking', {}).get(p.id, {}) %}
+      {% set provider_status = budget_status_map.get(p.id, {}) %}
+      <div class="budget-controls">
+        <label class="inline-checkbox">
+          <input type="checkbox" class="budget-enabled"
+                 data-provider="{{ p.id }}"
+                 {% if provider_budget.get('enabled') %}checked{% endif %}>
+          توقف خودکار بر پایهٔ ماندهٔ برآوردی محلی
+        </label>
+        <div class="two-column-fields">
+          <div>
+            <label>ماندهٔ اولیه (USD)</label>
+            <input type="number" min="0" step="0.01"
+                   class="budget-starting" data-provider="{{ p.id }}"
+                   value="{{ provider_budget.get('starting_balance_usd', 0) }}">
+          </div>
+          <div>
+            <label>حداقل مانده برای توقف (USD)</label>
+            <input type="number" min="0" step="0.01"
+                   class="budget-minimum" data-provider="{{ p.id }}"
+                   value="{{ provider_budget.get('minimum_balance_usd', 0) }}">
+          </div>
+        </div>
+        <div class="budget-status" id="budgetStatus_{{ p.id }}">
+          هزینهٔ ثبت‌شده: ${{ '%.6f'|format(provider_status.get('spent_usd', 0)) }}
+          — ماندهٔ برآوردی: ${{ '%.6f'|format(provider_status.get('remaining_usd', 0)) }}
+        </div>
+      </div>
     </div>
     {% endfor %}
 
@@ -129,7 +165,7 @@
     <textarea id="caravanNames" rows="8" placeholder="نام کاروان اول&#10;نام کاروان دوم">{{ settings.get('caravan_names', []) | join('\n') }}</textarea>
     <p class="hint">وقتی «نام گروه/کاروان» فعال است، مدل فقط از این فهرست انتخاب می‌کند و وارد کردن حداقل یک نام الزامی است.</p>
 
-    {% if user.role == 'admin' %}
+    {% if 'edit_main_prompt' in user.permissions %}
     <label>پرامپت اصلی برنامه (فقط ادمین)</label>
     <div class="field-selection-actions">
       <button type="button" class="secondary tiny-button" id="resetPromptBtn">بازگشت به پرامپت خودکار</button>
@@ -151,15 +187,88 @@
     </div>
 
     <button id="saveSettingsBtn" disabled>ذخیره تنظیمات</button>
+    {% if 'run_ocr' in user.permissions %}
     <button type="button" class="secondary" id="validateModelsBtn">بررسی کلیدها، مدل‌ها و شارژ</button>
+    {% endif %}
+    {% if 'view_api_balance' in user.permissions %}
+    <button type="button" class="secondary" id="refreshBalanceBtn">به‌روزرسانی برآورد مانده</button>
+    {% endif %}
+    {% if 'reset_settings' in user.permissions %}
+    <button type="button" class="danger" id="resetSettingsBtn">بازگشت همه تنظیمات به پیش‌فرض</button>
+    {% endif %}
     <span id="saveMsg" class="msg"></span>
     <div id="validationMsg" class="validation-msg"></div>
+    <p class="hint">
+      ماندهٔ نمایش‌داده‌شده از مقدار اولیه منهای usage ثبت‌شده در همین نصب
+      محاسبه می‌شود و جایگزین صفحه Billing ارائه‌دهنده نیست.
+    </p>
   </section>
+  {% endif %}
 
+  {% if 'view_api_balance' in user.permissions %}
+  <section class="card">
+    <div class="log-header">
+      <div>
+        <h2>برآورد مصرف و مانده API</h2>
+        <p class="hint">
+          این اعداد از توکن‌های گزارش‌شده توسط پاسخ‌ها محاسبه شده‌اند و
+          ماندهٔ زندهٔ پنل Billing نیستند.
+        </p>
+      </div>
+      <button type="button" class="secondary" id="refreshBalanceOverviewBtn">
+        به‌روزرسانی
+      </button>
+    </div>
+    <div class="balance-overview-grid">
+      {% for status in budget_statuses %}
+      <div class="balance-overview-card" id="balanceOverview_{{ status.provider }}">
+        <strong>{{ status.provider }}</strong>
+        <span>مصرف ثبت‌شده: ${{ '%.6f'|format(status.spent_usd) }}</span>
+        <span>مانده برآوردی: ${{ '%.6f'|format(status.remaining_usd) }}</span>
+        <span>
+          {% if not status.enabled %}
+          کنترل توقف محلی غیرفعال
+          {% elif status.blocked %}
+          توقف فعال
+          {% else %}
+          قابل استفاده طبق دفترکل محلی
+          {% endif %}
+        </span>
+      </div>
+      {% endfor %}
+    </div>
+    <h3>ساعت‌های سریع‌تر Gemini بر پایهٔ دادهٔ همین نصب</h3>
+    <div id="bestGeminiHours" class="hour-metrics">
+      {% if best_gemini_hours %}
+        {% for metric in best_gemini_hours[:12] %}
+        <span>
+          {{ metric.model }} — {{ '%02d'|format(metric.utc_hour) }}:00 UTC،
+          موفقیت {{ metric.success_rate }}٪،
+          میانگین {{ metric.average_latency_seconds }} ثانیه
+          ({{ metric.samples }} نمونه)
+        </span>
+        {% endfor %}
+      {% else %}
+        <span>
+          هنوز برای پیشنهاد ساعت، حداقل ۳ نمونه در یک مدل/ساعت ثبت نشده است.
+        </span>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if 'run_ocr' in user.permissions %}
   <section class="card">
     <h2>۲. اجرای پردازش</h2>
 
-    <div class="network-info-box" id="networkInfoBox">در حال دریافت اطلاعات اتصال اینترنت...</div>
+    {% if 'view_network' in user.permissions %}
+    <div class="network-status-row">
+      <div class="network-info-box" id="networkInfoBox">در حال دریافت اطلاعات اتصال اینترنت...</div>
+      <button type="button" class="secondary" id="refreshNetworkBtn">
+        به‌روزرسانی اتصال
+      </button>
+    </div>
+    {% endif %}
 
     <label>مسیر پوشه‌ی عکس‌ها</label>
     <div class="row-with-btn">
@@ -183,21 +292,27 @@
     <p id="errorMsg" class="error"></p>
     <div id="preflightMsg" class="validation-msg"></div>
   </section>
+  {% endif %}
 
+  {% if 'view_system_log' in user.permissions %}
   <section class="card">
     <div class="log-header">
       <h2>۳. لاگ سیستم</h2>
+      {% if 'clear_system_log' in user.permissions %}
       <button type="button" class="secondary" id="clearLogBtn">پاک کردن لاگ</button>
+      {% endif %}
     </div>
     <pre id="systemLog" class="system-log"></pre>
   </section>
-  {% else %}
+  {% endif %}
+  {% if not user.permissions %}
   <section class="card">
-    <p>شما دسترسی مانیتورینگ دارید. از دکمه‌های بالا برای مشاهده و جستجو در جداول استفاده کنید.</p>
+    <p>برای این نقش هنوز مجوزی تعریف نشده است. با مدیر سامانه تماس بگیرید.</p>
   </section>
   {% endif %}
 </div>
 
+{% if 'run_ocr' in user.permissions %}
 <!-- مودال تصمیم‌گیری برای عکس‌های تکراری -->
 <div id="dupModalOverlay" class="modal-overlay" style="display:none;">
   <div class="modal-box">
@@ -236,10 +351,10 @@
     </div>
   </div>
 </div>
+{% endif %}
 
-<script>
-const csrfToken = "{{ csrf_token }}";
-const userRole = "{{ user.role }}";
+<script nonce="{{ csp_nonce }}">
+const csrfToken = {{ csrf_token | tojson }};
 
 async function apiFetch(url, options = {}) {
   options.headers = Object.assign({'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken}, options.headers || {});
@@ -252,7 +367,89 @@ document.getElementById('logoutBtn').onclick = async () => {
   window.location.href = '/login';
 };
 
-{% if user.role in ['admin', 'config'] %}
+function renderValidation(data, element) {
+  element.innerHTML = '';
+  if (data.providers) {
+    data.providers.forEach(item => {
+      const line = document.createElement('div');
+      line.className = item.ok ? 'validation-ok' : 'validation-error';
+      line.textContent = `${item.ok ? '✔' : '✘'} اولویت ${item.priority}: ${item.label} / ${item.model || '-'} — ${item.message}`;
+      element.appendChild(line);
+    });
+  }
+  if (!data.ok && data.error && (!data.providers || data.providers.length === 0)) {
+    const line = document.createElement('div');
+    line.className = 'validation-error';
+    line.textContent = '✘ ' + data.error;
+    element.appendChild(line);
+  }
+}
+
+{% if 'view_api_balance' in user.permissions %}
+function renderBalanceData(data) {
+  (data.statuses || []).forEach(status => {
+    const overview = document.getElementById(
+      `balanceOverview_${status.provider}`
+    );
+    if (overview) {
+      overview.innerHTML = '';
+      const title = document.createElement('strong');
+      title.textContent = status.provider;
+      const spent = document.createElement('span');
+      spent.textContent = `مصرف ثبت‌شده: $${status.spent_usd.toFixed(6)}`;
+      const remaining = document.createElement('span');
+      remaining.textContent =
+        `مانده برآوردی: $${status.remaining_usd.toFixed(6)}`;
+      const state = document.createElement('span');
+      state.textContent = !status.enabled
+        ? 'کنترل توقف محلی غیرفعال'
+        : (status.blocked
+          ? 'توقف فعال'
+          : 'قابل استفاده طبق دفترکل محلی');
+      overview.append(title, spent, remaining, state);
+      overview.classList.toggle('budget-blocked', status.blocked);
+    }
+    const settingsBox = document.getElementById(
+      `budgetStatus_${status.provider}`
+    );
+    if (settingsBox) {
+      settingsBox.textContent =
+        `هزینهٔ ثبت‌شده: $${status.spent_usd.toFixed(6)} — ` +
+        `ماندهٔ برآوردی: $${status.remaining_usd.toFixed(6)}` +
+        (status.blocked ? ' — متوقف' : '');
+      settingsBox.classList.toggle('budget-blocked', status.blocked);
+    }
+  });
+
+  const hours = document.getElementById('bestGeminiHours');
+  hours.innerHTML = '';
+  const metrics = data.best_gemini_hours || [];
+  if (!metrics.length) {
+    const line = document.createElement('span');
+    line.textContent =
+      'هنوز برای پیشنهاد ساعت، حداقل ۳ نمونه در یک مدل/ساعت ثبت نشده است.';
+    hours.appendChild(line);
+  } else {
+    metrics.slice(0, 12).forEach(metric => {
+      const line = document.createElement('span');
+      line.textContent =
+        `${metric.model} — ${String(metric.utc_hour).padStart(2, '0')}:00 UTC، ` +
+        `موفقیت ${metric.success_rate}٪، میانگین ` +
+        `${metric.average_latency_seconds} ثانیه (${metric.samples} نمونه)`;
+      hours.appendChild(line);
+    });
+  }
+}
+
+async function refreshBalanceOverview() {
+  const data = await apiFetch('/api/balance', {method: 'GET'});
+  if (data.ok) renderBalanceData(data);
+}
+document.getElementById('refreshBalanceOverviewBtn').onclick =
+  refreshBalanceOverview;
+{% endif %}
+
+{% if 'manage_settings' in user.permissions %}
 // -------------------- تنظیمات پرووایدر --------------------
 const PROVIDERS_INFO = {
   {% for p in providers %}
@@ -264,7 +461,7 @@ const PROVIDERS_INFO = {
   {% endfor %}
 };
 const INITIAL_MODEL_PRIORITY = {{ settings.get('model_priority', []) | tojson }};
-{% if user.role == 'admin' %}
+{% if 'edit_main_prompt' in user.permissions %}
 let promptIsAutomatic = {{ prompt_is_automatic | tojson }};
 let promptRefreshSequence = 0;
 let promptRefreshTimer = null;
@@ -350,17 +547,30 @@ function serializeSettingsForm() {
   });
 
   const providers = {};
+  const budgetTracking = {};
   for (const [pid, info] of Object.entries(PROVIDERS_INFO)) {
     const selected = modelPriority.find(item => item.provider === pid);
     providers[pid] = {
       api_key: document.querySelector(`.provider-api-key[data-provider="${pid}"]`).value,
       model: selected ? selected.model : info.default_model,
     };
+    budgetTracking[pid] = {
+      enabled: document.querySelector(
+        `.budget-enabled[data-provider="${pid}"]`
+      ).checked,
+      starting_balance_usd: document.querySelector(
+        `.budget-starting[data-provider="${pid}"]`
+      ).value,
+      minimum_balance_usd: document.querySelector(
+        `.budget-minimum[data-provider="${pid}"]`
+      ).value,
+    };
   }
   const settings = {
     model_priority: modelPriority,
     provider_priority: modelPriority.map(item => item.provider),
     providers,
+    budget_tracking: budgetTracking,
     batch_size: document.getElementById('batchSize').value,
     parallel_workers: document.getElementById('parallelWorkers').value,
     request_timeout_seconds: document.getElementById('requestTimeout').value,
@@ -377,7 +587,7 @@ function serializeSettingsForm() {
       .filter(Boolean),
     excel_path: document.getElementById('excelPath').value,
   };
-  {% if user.role == 'admin' %}
+  {% if 'edit_main_prompt' in user.permissions %}
   settings.main_prompt = document.getElementById('mainPrompt').value;
   settings.main_prompt_is_automatic = promptIsAutomatic;
   {% endif %}
@@ -409,7 +619,7 @@ function selectedExtractionFields() {
   )].map(checkbox => checkbox.value);
 }
 
-{% if user.role == 'admin' %}
+{% if 'edit_main_prompt' in user.permissions %}
 function updatePromptModeStatus() {
   document.getElementById('promptModeStatus').textContent =
     promptIsAutomatic ? 'حالت: خودکار' : 'حالت: سفارشی';
@@ -487,7 +697,7 @@ function setAllExtractionFields(checked) {
     checkbox.checked = checked;
   });
   checkSettingsChanged();
-  {% if user.role == 'admin' %}
+  {% if 'edit_main_prompt' in user.permissions %}
   refreshPromptPreview();
   {% endif %}
 }
@@ -499,7 +709,7 @@ document.getElementById('clearAllFieldsBtn').onclick = () => {
   setAllExtractionFields(false);
 };
 
-document.querySelectorAll('.priority-provider, .priority-model-select, .priority-model-custom, .provider-api-key, .extraction-field-checkbox, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #geminiMediaResolution, #maxOutputTokensPerImage, #caravanNames, #excelPath{% if user.role == "admin" %}, #mainPrompt{% endif %}')
+document.querySelectorAll('.priority-provider, .priority-model-select, .priority-model-custom, .provider-api-key, .budget-enabled, .budget-starting, .budget-minimum, .extraction-field-checkbox, #batchSize, #parallelWorkers, #requestTimeout, #maxAttempts, #maxImageSizeMb, #geminiMediaResolution, #maxOutputTokensPerImage, #caravanNames, #excelPath{% if 'edit_main_prompt' in user.permissions %}, #mainPrompt{% endif %}')
   .forEach(el => el.addEventListener('input', checkSettingsChanged));
 updateActiveFieldCount();
 
@@ -514,6 +724,12 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
   const msg = document.getElementById('saveMsg');
   if (data.ok) {
     msg.textContent = '✔ ذخیره شد';
+    document.querySelectorAll('.provider-api-key').forEach(input => {
+      if (input.value) {
+        input.placeholder = `کلید تنظیم شده (پایان: ${input.value.slice(-4)})`;
+        input.value = '';
+      }
+    });
     initialSettingsSnapshot = JSON.stringify(serializeSettingsForm());
     checkSettingsChanged();
   } else {
@@ -522,24 +738,7 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
   setTimeout(() => msg.textContent = '', 3000);
 };
 
-function renderValidation(data, element) {
-  element.innerHTML = '';
-  if (data.providers) {
-    data.providers.forEach(item => {
-      const line = document.createElement('div');
-      line.className = item.ok ? 'validation-ok' : 'validation-error';
-      line.textContent = `${item.ok ? '✔' : '✘'} اولویت ${item.priority}: ${item.label} / ${item.model || '-'} — ${item.message}`;
-      element.appendChild(line);
-    });
-  }
-  if (!data.ok && data.error && (!data.providers || data.providers.length === 0)) {
-    const line = document.createElement('div');
-    line.className = 'validation-error';
-    line.textContent = '✘ ' + data.error;
-    element.appendChild(line);
-  }
-}
-
+{% if 'run_ocr' in user.permissions %}
 document.getElementById('validateModelsBtn').onclick = async () => {
   const box = document.getElementById('validationMsg');
   if (!document.getElementById('saveSettingsBtn').disabled) {
@@ -550,11 +749,7 @@ document.getElementById('validateModelsBtn').onclick = async () => {
   const data = await apiFetch('/api/validate_models', {method: 'POST', body: '{}'});
   renderValidation(data, box);
 };
-
-document.getElementById('browseFolderBtn').onclick = async () => {
-  const data = await apiFetch('/browse_folder', {method: 'POST'});
-  if (data.ok && data.path) document.getElementById('folderPath').value = data.path;
-};
+{% endif %}
 
 document.getElementById('browseExcelBtn').onclick = async () => {
   const data = await apiFetch('/browse_excel', {method: 'POST'});
@@ -564,17 +759,60 @@ document.getElementById('browseExcelBtn').onclick = async () => {
   }
 };
 
+{% if 'view_api_balance' in user.permissions %}
+document.getElementById('refreshBalanceBtn').onclick =
+  refreshBalanceOverview;
+{% endif %}
+
+{% if 'reset_settings' in user.permissions %}
+document.getElementById('resetSettingsBtn').onclick = async () => {
+  if (!confirm(
+    'همه تنظیمات پردازش و کلیدهای API به مقدار اولیه برگردد؟ ' +
+    'کاربران، نقش‌ها، اکسل و دفترکل مصرف حذف نمی‌شوند.'
+  )) return;
+  const data = await apiFetch('/api/settings/reset', {
+    method: 'POST',
+    body: '{}',
+  });
+  if (data.ok) {
+    alert(data.message);
+    window.location.reload();
+  } else {
+    alert(data.error || 'بازنشانی تنظیمات ناموفق بود.');
+  }
+};
+{% endif %}
+{% endif %}
+
+{% if 'run_ocr' in user.permissions %}
+document.getElementById('browseFolderBtn').onclick = async () => {
+  const data = await apiFetch('/browse_folder', {method: 'POST'});
+  if (data.ok && data.path) document.getElementById('folderPath').value = data.path;
+};
+
 // -------------------- اطلاعات IP و موقعیت مکانی --------------------
-async function loadNetworkInfo() {
+{% if 'view_network' in user.permissions %}
+async function loadNetworkInfo(forceRefresh = false) {
   const box = document.getElementById('networkInfoBox');
-  const data = await apiFetch('/network_info', {method: 'GET'});
+  box.textContent = 'در حال به‌روزرسانی وضعیت اتصال...';
+  const data = await apiFetch(
+    forceRefresh ? '/network_info?refresh=1' : '/network_info',
+    {method: 'GET'}
+  );
   if (data.ok) {
     box.textContent = `IP خروجی سامانه: ${data.ip} — کشور: ${data.country || '-'} — شهر: ${data.city || '-'} — ISP: ${data.isp || '-'}`;
   } else {
     box.textContent = 'دریافت اطلاعات IP ممکن نشد (ممکن است اتصال اینترنت برقرار نباشد).';
   }
 }
-loadNetworkInfo();
+loadNetworkInfo(false);
+document.getElementById('refreshNetworkBtn').onclick = async () => {
+  const button = document.getElementById('refreshNetworkBtn');
+  button.disabled = true;
+  await loadNetworkInfo(true);
+  button.disabled = false;
+};
+{% endif %}
 
 // -------------------- اجرای پردازش و مودال تکراری --------------------
 let currentJobId = null;
@@ -585,7 +823,8 @@ let currentDuplicates = [];
 document.getElementById('startBtn').onclick = async () => {
   const folderPath = document.getElementById('folderPath').value;
   document.getElementById('errorMsg').textContent = '';
-  if (!document.getElementById('saveSettingsBtn').disabled) {
+  const saveButton = document.getElementById('saveSettingsBtn');
+  if (saveButton && !saveButton.disabled) {
     document.getElementById('errorMsg').textContent = 'ابتدا تغییرات تنظیمات را ذخیره کنید.';
     return;
   }
@@ -776,7 +1015,9 @@ async function pollStatus() {
     beginPollingUI();
   }
 })();
+{% endif %}
 
+{% if 'view_system_log' in user.permissions %}
 // -------------------- لاگ سیستم --------------------
 async function pollSystemLog() {
   try {
@@ -792,11 +1033,13 @@ async function pollSystemLog() {
 setInterval(pollSystemLog, 2000);
 pollSystemLog();
 
+{% if 'clear_system_log' in user.permissions %}
 document.getElementById('clearLogBtn').onclick = async () => {
   if (!confirm('لاگ سیستم پاک شود؟')) return;
   await apiFetch('/clear_log', {method: 'POST'});
   pollSystemLog();
 };
+{% endif %}
 {% endif %}
 </script>
 </body>

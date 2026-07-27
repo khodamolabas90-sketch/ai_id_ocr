@@ -44,7 +44,13 @@ def _output_limit(image_count: int, runtime_options: dict) -> int:
     return min(8192, max(512, min(2048, max(256, per_image)) * image_count))
 
 
-def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
+def validate_credentials(
+    api_key: str,
+    model: str,
+    timeout_seconds: float = 30,
+    runtime_options=None,
+):
+    runtime_options = runtime_options or {}
     client = OpenAI(api_key=api_key, timeout=timeout_seconds)
     content = [
         {"type": "text", "text": "Preflight vision check. Reply only with OK."},
@@ -65,6 +71,8 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
         },
         request_kind="preflight",
     )
+    common.check_local_budget(runtime_options, PROVIDER_ID, model)
+    started = time.monotonic()
     try:
         response = client.chat.completions.create(
             model=model,
@@ -75,6 +83,13 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
         )
         raw = response.choices[0].message.content or ""
     except Exception as exc:
+        common.report_latency(
+            runtime_options,
+            PROVIDER_ID,
+            model,
+            time.monotonic() - started,
+            status="error",
+        )
         safe_exception = common.provider_exception(exc, api_key)
         model_exchange_log.log_response(
             PROVIDER_ID,
@@ -84,8 +99,24 @@ def validate_credentials(api_key: str, model: str, timeout_seconds: float = 30):
             status="error",
         )
         raise safe_exception from exc
+    usage = _usage(response)
+    usage_entry = common.report_usage(
+        runtime_options,
+        PROVIDER_ID,
+        model,
+        usage,
+        elapsed_seconds=time.monotonic() - started,
+        request_kind="preflight",
+    )
     model_exchange_log.log_response(
-        PROVIDER_ID, model, raw, request_kind="preflight", usage=_usage(response)
+        PROVIDER_ID,
+        model,
+        raw,
+        request_kind="preflight",
+        usage={
+            **usage,
+            "estimated_cost_usd": usage_entry.get("cost_usd"),
+        },
     )
     if not raw and not response.choices:
         raise RuntimeError("مدل در آزمون پیش‌پرواز هیچ پاسخی برنگرداند.")
@@ -132,6 +163,7 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
     )
 
     def _call():
+        common.check_local_budget(runtime_options, PROVIDER_ID, model)
         model_exchange_log.log_request(PROVIDER_ID, model, request_summary)
         started = time.monotonic()
         try:
@@ -144,6 +176,13 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 timeout=timeout_seconds,
             )
         except Exception as exc:
+            common.report_latency(
+                runtime_options,
+                PROVIDER_ID,
+                model,
+                time.monotonic() - started,
+                status="error",
+            )
             safe_exception = common.provider_exception(exc, api_key)
             model_exchange_log.log_response(
                 PROVIDER_ID, model, str(safe_exception), status="error"
@@ -151,6 +190,14 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
             raise safe_exception from exc
 
         elapsed = time.monotonic() - started
+        usage = _usage(response)
+        usage_entry = common.report_usage(
+            runtime_options,
+            PROVIDER_ID,
+            model,
+            usage,
+            elapsed_seconds=elapsed,
+        )
         message = response.choices[0].message
         refusal = getattr(message, "refusal", None)
         if refusal:
@@ -163,7 +210,13 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
 
         raw_text = message.content or ""
         model_exchange_log.log_response(
-            PROVIDER_ID, model, raw_text, usage=_usage(response)
+            PROVIDER_ID,
+            model,
+            raw_text,
+            usage={
+                **usage,
+                "estimated_cost_usd": usage_entry.get("cost_usd"),
+            },
         )
         speed_kbps = (total_bytes / 1024) / elapsed if elapsed > 0 else 0
         logger.info(

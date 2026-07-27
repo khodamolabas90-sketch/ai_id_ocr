@@ -24,15 +24,21 @@ def get_network_info(force_refresh: bool = False) -> dict:
             return _cache["data"]
 
         try:
-            resp = requests.get("http://ip-api.com/json/?fields=status,message,query,country,city,isp", timeout=6)
+            resp = requests.get(
+                "https://ipwho.is/",
+                params={"fields": "success,message,ip,country,city,connection"},
+                timeout=(3, 6),
+            )
+            resp.raise_for_status()
             info = resp.json()
-            if info.get("status") == "success":
+            if info.get("success", True):
+                connection = info.get("connection") or {}
                 result = {
                     "ok": True,
-                    "ip": info.get("query", ""),
+                    "ip": info.get("ip", ""),
                     "country": info.get("country", ""),
                     "city": info.get("city", ""),
-                    "isp": info.get("isp", ""),
+                    "isp": connection.get("isp", ""),
                 }
             else:
                 result = {"ok": False, "error": info.get("message", "خطای نامشخص")}

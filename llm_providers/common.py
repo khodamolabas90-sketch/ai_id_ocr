@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 import applog
 import date_utils
 import ocr_fields
+import billing_tracker
 
 logger = applog.get_logger()
 
@@ -365,6 +366,65 @@ class RateLimitExceeded(Exception):
 
 class CreditExhausted(Exception):
     """اعتبار/موجودی حساب تمام شده و کل پردازش باید فوراً متوقف شود."""
+
+
+def check_local_budget(runtime_options: dict, provider_id: str, model: str):
+    """پیش از هر درخواست HTTP، حد توقف دفترکل محلی را کنترل می‌کند."""
+    try:
+        billing_tracker.assert_can_use(
+            runtime_options or {}, provider_id, model
+        )
+    except billing_tracker.BudgetBlocked as exc:
+        raise CreditExhausted(str(exc)) from exc
+
+
+def report_usage(
+    runtime_options: dict,
+    provider_id: str,
+    model: str,
+    usage: dict,
+    *,
+    elapsed_seconds=None,
+    request_kind: str = "ocr",
+):
+    """usage را به callback هماهنگ‌کننده می‌فرستد یا مستقیم ثبت می‌کند."""
+    callback = (runtime_options or {}).get("_usage_callback")
+    if callable(callback):
+        return callback(
+            provider_id,
+            model,
+            usage,
+            elapsed_seconds=elapsed_seconds,
+            request_kind=request_kind,
+        )
+    return billing_tracker.record_usage(
+        provider_id,
+        model,
+        usage,
+        elapsed_seconds=elapsed_seconds,
+        request_kind=request_kind,
+    )
+
+
+def report_latency(
+    runtime_options: dict,
+    provider_id: str,
+    model: str,
+    elapsed_seconds,
+    *,
+    status: str,
+):
+    callback = (runtime_options or {}).get("_latency_callback")
+    if callable(callback):
+        return callback(
+            provider_id,
+            model,
+            elapsed_seconds=elapsed_seconds,
+            status=status,
+        )
+    return billing_tracker.record_latency(
+        provider_id, model, elapsed_seconds, status=status
+    )
 
 
 class ModelResponseError(Exception):

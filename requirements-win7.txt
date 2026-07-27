@@ -1,0 +1,14 @@
+# Legacy-only dependency set for Python 3.8.10 / Windows 7 SP1 and Windows 8.0.
+# Python 3.8 and Windows 7 are end-of-life; this mode cannot provide the same
+# security guarantees as the modern installer.
+Flask==3.0.3
+Werkzeug==3.0.6
+openai==1.40.8
+anthropic==0.34.2
+requests==2.32.4
+Pillow==10.4.0
+pillow-heif==0.18.0
+openpyxl==3.1.5
+defusedxml==0.7.1
+jdatetime==4.1.1
+waitress==3.0.0

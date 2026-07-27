@@ -3,8 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <title>ورود به سامانه</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -19,8 +17,8 @@
     <p id="errorMsg" class="error"></p>
   </div>
 </div>
-<script>
-const csrfToken = "{{ csrf_token }}";
+<script nonce="{{ csp_nonce }}">
+const csrfToken = {{ csrf_token | tojson }};
 async function doLogin() {
   const res = await fetch('/login', {
     method: 'POST',
