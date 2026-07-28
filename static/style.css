@@ -1025,19 +1025,6 @@ textarea {
   font-size: 13px;
 }
 
-.hour-metrics {
-  display: grid;
-  gap: 6px;
-  padding: 13px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--ink-soft);
-  background: var(--surface-soft);
-  font-size: 11px;
-  direction: ltr;
-  text-align: left;
-}
-
 .extraction-fields-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -1107,6 +1094,179 @@ label.extraction-field-option:hover,
 
 .validation-error {
   color: var(--red-dark);
+}
+
+.source-selector {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+
+.source-selector legend {
+  margin-bottom: 9px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.source-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+label.source-choice {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 11px;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: #fff;
+  cursor: pointer;
+  transition:
+    border-color var(--transition),
+    background var(--transition),
+    box-shadow var(--transition);
+}
+
+label.source-choice:hover {
+  border-color: #aebcf3;
+  background: var(--surface-tint);
+}
+
+label.source-choice.is-selected {
+  border-color: #93a5ed;
+  background: #f4f6ff;
+  box-shadow: 0 0 0 3px rgba(67, 83, 170, .08);
+}
+
+.source-choice input[type="radio"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.source-choice > span:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.source-choice strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.source-choice small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.source-choice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border-radius: 11px;
+  color: #334155;
+  background: #eef2f7;
+}
+
+.source-choice-icon .ui-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.drive-choice-icon {
+  color: #1d4ed8;
+  background: #dbeafe;
+}
+
+.source-panel {
+  margin-top: 12px;
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--surface-soft);
+}
+
+.drive-connection-card {
+  margin-bottom: 15px;
+  padding: 14px;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.drive-connection-summary {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 11px;
+}
+
+.drive-connection-summary > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.drive-connection-summary strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.drive-connection-summary > div > span {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.status-chip.status-connected {
+  border-color: #bbf7d0;
+  color: #166534;
+  background: var(--green-soft);
+}
+
+.status-chip.status-waiting {
+  border-color: #fde68a;
+  color: #92400e;
+  background: #fffbeb;
+}
+
+.status-chip.status-disconnected {
+  border-color: #fecaca;
+  color: var(--red-dark);
+  background: var(--red-soft);
+}
+
+.drive-oauth-controls {
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+}
+
+.drive-credentials-row {
+  margin-bottom: 8px;
+}
+
+.drive-connection-actions {
+  margin-top: 8px;
+}
+
+.drive-connection-card #driveAuthLink {
+  margin-top: 10px;
 }
 
 .network-status-row {
@@ -2388,6 +2548,7 @@ body.table-fullscreen .table-title-row {
   .settings-fields-grid,
   .extraction-fields-grid,
   .balance-overview-grid,
+  .source-choice-grid,
   .admin-grid,
   .permission-grid {
     grid-template-columns: 1fr;
@@ -2513,6 +2674,16 @@ body.table-fullscreen .table-title-row {
   .row-with-btn button,
   .network-status-row button {
     width: 100%;
+  }
+
+  .drive-connection-summary {
+    align-items: flex-start;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .drive-connection-summary > .status-chip {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
   .form-actions > button,

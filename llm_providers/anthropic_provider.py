@@ -187,13 +187,6 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 messages=[{"role": "user", "content": content}],
             )
         except Exception as exc:
-            common.report_latency(
-                runtime_options,
-                PROVIDER_ID,
-                model,
-                time.monotonic() - started,
-                status="error",
-            )
             safe_exception = common.provider_exception(exc, api_key)
             model_exchange_log.log_response(
                 PROVIDER_ID, model, str(safe_exception), status="error"

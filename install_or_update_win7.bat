@@ -117,7 +117,7 @@ goto :wait_for_source
 :source_ready
 
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
-robocopy "!SOURCE_DIR!" "%INSTALL_DIR%" /E /R:2 /W:1 /XF settings.json users.json roles.json usage_ledger.json *.xlsx app.log /XD .git .venv __pycache__ >nul
+robocopy "!SOURCE_DIR!" "%INSTALL_DIR%" /E /R:2 /W:1 /XF settings.json users.json roles.json usage_ledger.json google_drive_token.json *.xlsx app.log /XD .git .venv __pycache__ _ai_id_ocr_jpeg _ai_id_ocr_drive >nul
 if errorlevel 8 (
     echo [ERROR] Copying application files failed.
     pause

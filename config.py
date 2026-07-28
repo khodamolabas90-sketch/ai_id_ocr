@@ -89,7 +89,10 @@ DEFAULT_SETTINGS = {
     # رشتهٔ خالی یعنی استفاده از پرامپت استاندارد داخل llm_providers/common.py
     "main_prompt": "",
     "excel_path": os.path.join(BASE_DIR, "database.xlsx"),
+    "last_image_source": "local",
     "last_folder": "",
+    "last_drive_folder": "",
+    "google_drive_client_secret_path": "",
     "flask_secret_key": "",
 }
 

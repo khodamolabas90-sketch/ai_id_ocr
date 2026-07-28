@@ -52,6 +52,28 @@ def choose_excel_save_path(initial_dir: str = None, initial_file: str = "databas
         return path or ""
 
 
+def choose_json_file(initial_dir: str = None) -> str:
+    """فایل JSON کلاینت Desktop OAuth را با دیالوگ بومی انتخاب می‌کند."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    with _dialog_lock:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        try:
+            path = filedialog.askopenfilename(
+                initialdir=initial_dir or None,
+                filetypes=[
+                    ("JSON files", "*.json"),
+                    ("All files", "*.*"),
+                ],
+            )
+        finally:
+            root.destroy()
+        return path or ""
+
+
 def open_with_default_app(path: str):
     """فایل را روی ویندوز با برنامهٔ پیش‌فرض سیستم باز می‌کند."""
     absolute_path = os.path.abspath(path)
