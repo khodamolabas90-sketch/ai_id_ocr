@@ -10,6 +10,7 @@ import threading
 import uuid
 import webbrowser
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from flask import (
@@ -28,8 +29,10 @@ import auth
 import billing_tracker
 import config
 import excel_manager
+import google_drive
 import image_metadata
 import image_preprocessor
+import image_sources
 import llm_providers
 import model_exchange_log
 import native_dialogs
@@ -130,12 +133,28 @@ def inject_security_context():
 
 
 def list_images(folder_path: str):
-    files = []
-    for name in sorted(os.listdir(folder_path)):
-        path = os.path.join(folder_path, name)
-        if os.path.isfile(path) and image_preprocessor.is_supported_image_path(path):
-            files.append(path)
-    return files
+    """رابط سازگار نسخه‌های قبل برای فهرست مسیرهای پوشهٔ محلی."""
+    listing = image_sources.list_images("local", folder_path)
+    return [item.local_path for item in listing.images]
+
+
+def requested_image_source(data: dict) -> tuple:
+    """نوع و نشانی منبع را از درخواست جدید یا کلاینت قدیمی استخراج می‌کند."""
+    source_type = image_sources.normalize_source_type(
+        (data or {}).get("source_type", image_sources.SOURCE_LOCAL)
+    )
+    if source_type == image_sources.SOURCE_GOOGLE_DRIVE:
+        reference = str((data or {}).get("drive_folder", "")).strip()
+    else:
+        reference = str((data or {}).get("folder_path", "")).strip()
+    if not reference:
+        label = (
+            "لینک یا شناسهٔ پوشه Google Drive"
+            if source_type == image_sources.SOURCE_GOOGLE_DRIVE
+            else "مسیر پوشه محلی"
+        )
+        raise image_sources.ImageSourceError(f"{label} خالی است.")
+    return source_type, reference
 
 
 # ---------------------------------------------------------------------------
@@ -378,7 +397,7 @@ def index():
         budget_status_map={
             item["provider"]: item for item in budget_statuses
         },
-        best_gemini_hours=billing_tracker.best_hours("gemini"),
+        google_drive_status=google_drive.connection_status(),
         api_key_hints=api_key_hints,
         csrf_token=auth.get_csrf_token(),
     )
@@ -670,6 +689,20 @@ def browse_folder():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+@app.route("/browse_google_drive_credentials", methods=["POST"])
+@auth.permission_required("manage_settings")
+def browse_google_drive_credentials():
+    try:
+        path = native_dialogs.choose_json_file()
+        return jsonify({"ok": True, "path": path})
+    except Exception as exc:
+        logger.error(
+            "باز کردن پنجره انتخاب فایل Google OAuth با خطا مواجه شد: "
+            f"{exc}"
+        )
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @app.route("/browse_excel", methods=["POST"])
 @auth.permission_required("manage_settings")
 def browse_excel():
@@ -699,6 +732,46 @@ def validate_models():
     return jsonify(result), (200 if result["ok"] else 400)
 
 
+@app.route("/api/google_drive/status")
+@auth.any_permission_required("run_ocr", "manage_settings")
+def google_drive_connection_status():
+    return jsonify({"ok": True, **google_drive.connection_status()})
+
+
+@app.route("/api/google_drive/connect", methods=["POST"])
+@auth.permission_required("manage_settings")
+def connect_google_drive():
+    data = request.get_json(force=True) or {}
+    credentials_path = str(data.get("credentials_path") or "").strip()
+    if not credentials_path:
+        return jsonify({
+            "ok": False,
+            "error": "ابتدا فایل JSON کلاینت Desktop OAuth را انتخاب کنید.",
+        }), 400
+    try:
+        result = google_drive.begin_authorization(credentials_path)
+    except google_drive.GoogleDriveError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    config.save_settings({
+        "google_drive_client_secret_path": os.path.abspath(
+            credentials_path
+        ),
+    })
+    logger.info("فرایند اتصال فقط‌خواندنی Google Drive آغاز شد.")
+    return jsonify({"ok": True, **result})
+
+
+@app.route("/api/google_drive/disconnect", methods=["POST"])
+@auth.permission_required("manage_settings")
+def disconnect_google_drive():
+    try:
+        result = google_drive.disconnect()
+    except google_drive.GoogleDriveError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    logger.info("اتصال Google Drive از این نصب حذف شد.")
+    return jsonify({"ok": True, **result})
+
+
 @app.route("/api/balance")
 @auth.permission_required("view_api_balance")
 def api_balance():
@@ -706,7 +779,6 @@ def api_balance():
     return jsonify({
         "ok": True,
         "statuses": billing_tracker.all_provider_statuses(settings),
-        "best_gemini_hours": billing_tracker.best_hours("gemini"),
     })
 
 
@@ -721,7 +793,7 @@ def api_reset_settings():
         "ok": True,
         "message": (
             "تنظیمات پردازش به مقادیر اولیه بازگشت. کاربران، نقش‌ها، "
-            "اکسل و دفترکل مصرف حذف نشدند."
+            "اکسل، دفترکل مصرف و اتصال Google Drive حذف نشدند."
         ),
     })
 
@@ -730,7 +802,14 @@ def api_reset_settings():
 # اجرای پردازش OCR
 # ---------------------------------------------------------------------------
 
-def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: dict):
+def run_job(
+    job_id: str,
+    folder_path: str,
+    settings: dict,
+    duplicate_decisions: dict,
+    source_type: str = image_sources.SOURCE_LOCAL,
+    source_items=None,
+):
     job = JOBS[job_id]
     job_lock = threading.Lock()
     executor = None
@@ -738,6 +817,7 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
     cancel_event = JOB_CANCEL_EVENTS.setdefault(job_id, threading.Event())
     fatal_credit = {"error": None}
     fatal_credit_lock = threading.Lock()
+    prepared_context = {}
 
     def _credit_error():
         with fatal_credit_lock:
@@ -765,18 +845,26 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
             raise OperationCancelled(message)
 
     try:
-        all_paths = list_images(folder_path)
+        source_type = image_sources.normalize_source_type(source_type)
+        if source_items is None:
+            listing = image_sources.list_images(source_type, folder_path)
+            folder_path = listing.reference
+            source_items = listing.images
+            job.setdefault("source_name", listing.display_name)
+        all_images = tuple(source_items)
         duplicate_decisions = duplicate_decisions or {}
-        image_paths = [
-            p for p in all_paths
-            if duplicate_decisions.get(os.path.basename(p), "reprocess") != "skip"
+        images = [
+            item for item in all_images
+            if image_sources.duplicate_decision(
+                item, duplicate_decisions
+            ) != "skip"
         ]
-        skipped_count = len(all_paths) - len(image_paths)
+        skipped_count = len(all_images) - len(images)
         if skipped_count:
             logger.info(f"{skipped_count} عکس تکراری طبق تصمیم کاربر رد شد.")
 
-        job["total"] = len(image_paths)
-        if not image_paths:
+        job["total"] = len(images)
+        if not images:
             job["finished"] = True
             job["error"] = "هیچ عکسی برای پردازش وجود ندارد (یا همه رد شدند)."
             return
@@ -794,21 +882,25 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
             f"{entry['provider_id']}/{entry['model']}" for entry in chain
         )
         logger.info(
-            f"شروع پردازش: {len(image_paths)} عکس، اندازه دسته {batch_size}، "
+            f"شروع پردازش: {len(images)} عکس، اندازه دسته {batch_size}، "
             f"{parallel_workers} دسته هم‌زمان، زنجیره مدل: {chain_label}، "
             f"{len(active_fields)} فیلد فعال، "
             f"سقف هر JPEG: {max_image_bytes / 1024 / 1024:.2f} MB"
         )
         job["log"].append(f"اعتبار کلیدها و مدل‌ها تأیید شد: {chain_label}")
+        job["log"].append(
+            "منبع تصاویر: "
+            + (
+                f"Google Drive / {job.get('source_name', folder_path)}"
+                if source_type == image_sources.SOURCE_GOOGLE_DRIVE
+                else f"پوشه محلی / {folder_path}"
+            )
+        )
 
-        compressed_root = os.path.join(
-            os.path.abspath(folder_path), "_ai_id_ocr_jpeg"
+        workspace = image_sources.create_workspace(
+            source_type, folder_path, job_id
         )
-        compressed_dir = os.path.join(
-            compressed_root,
-            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{job_id[:8]}",
-        )
-        os.makedirs(compressed_dir, exist_ok=False)
+        compressed_dir = workspace.compressed_directory
         job["compressed_folder"] = compressed_dir
         job["log"].append(
             f"نسخه‌های فشرده‌شده روی دیسک ذخیره می‌شوند: {compressed_dir}"
@@ -887,7 +979,13 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
 
             records = []
             for prepared in batch:
+                source_item = prepared_context[prepared.image_id]
                 meta = image_metadata.extract_metadata(prepared.source_path)
+                meta["filename"] = source_item.filename
+                if not meta.get("created_at"):
+                    meta["created_at"] = (
+                        image_sources.created_at_from_source(source_item)
+                    )
                 fields = ocr_results.get(prepared.image_id)
                 if not fields:
                     fields = llm_providers.common.build_error_records(
@@ -901,8 +999,8 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
                     # فایل قابل مشاهده و قابل ارسال، همان JPEG فشرده‌شده است.
                     "filename": os.path.basename(prepared.upload_path),
                     "source_path": os.path.abspath(prepared.upload_path),
-                    "original_filename": prepared.original_filename,
-                    "original_source_path": prepared.source_path,
+                    "original_filename": source_item.filename,
+                    "original_source_path": source_item.original_reference,
                 })
                 with job_lock:
                     job["processed"] += 1
@@ -941,22 +1039,38 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
 
         pending_batch = []
         preparation_errors = 0
-        for sequence, source_path in enumerate(image_paths):
+        for sequence, source_item in enumerate(images):
             _raise_if_stopped("پردازش هنگام آماده‌سازی عکس‌ها متوقف شد.")
+            source_path = ""
             try:
+                source_path = image_sources.materialize_image(
+                    source_item,
+                    workspace,
+                    sequence=sequence,
+                )
+                if source_type == image_sources.SOURCE_GOOGLE_DRIVE:
+                    job["log"].append(
+                        f"↓ از Google Drive دریافت شد: "
+                        f"{source_item.filename}"
+                    )
                 prepared = image_preprocessor.prepare_image(
                     source_path,
                     compressed_dir,
                     max_image_bytes,
                     sequence=sequence,
                 )
+                prepared = replace(
+                    prepared,
+                    original_filename=source_item.filename,
+                )
+                prepared_context[prepared.image_id] = source_item
                 pending_batch.append(prepared)
                 reduction = (
                     100 - (prepared.upload_size / prepared.original_size * 100)
                     if prepared.original_size else 0
                 )
                 job["log"].append(
-                    f"JPEG روی دیسک آماده شد: {prepared.original_filename} — "
+                    f"JPEG روی دیسک آماده شد: {source_item.filename} — "
                     f"{prepared.upload_size / 1024:.0f} KB "
                     f"({prepared.width}×{prepared.height}، کاهش {max(0, reduction):.0f}٪)"
                 )
@@ -966,20 +1080,34 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
             except (CreditExhausted, OperationCancelled):
                 raise
             except Exception as exc:
-                logger.error(f"آماده‌سازی تصویر «{source_path}» ناموفق بود: {exc}")
-                meta = image_metadata.extract_metadata(source_path)
+                logger.error(
+                    f"آماده‌سازی تصویر «{source_item.filename}» ناموفق بود: "
+                    f"{exc}"
+                )
+                meta = (
+                    image_metadata.extract_metadata(source_path)
+                    if source_path and os.path.isfile(source_path)
+                    else {"filename": source_item.filename, "created_at": ""}
+                )
+                meta["filename"] = source_item.filename
+                if not meta.get("created_at"):
+                    meta["created_at"] = (
+                        image_sources.created_at_from_source(source_item)
+                    )
                 fields = llm_providers.common.build_error_records(
-                    [os.path.basename(source_path)],
+                    [source_item.filename],
                     notes=str(exc),
                     ocr_status="خطا در آماده‌سازی تصویر",
                     active_fields=active_fields,
-                )[os.path.basename(source_path)]
+                )[source_item.filename]
                 excel_manager.append_records(excel_path, [{
                     **meta,
                     **fields,
-                    "original_filename": meta.get("filename", ""),
-                    "original_source_path": os.path.abspath(source_path),
-                    "source_path": os.path.abspath(source_path),
+                    "original_filename": source_item.filename,
+                    "original_source_path": source_item.original_reference,
+                    "source_path": (
+                        os.path.abspath(source_path) if source_path else ""
+                    ),
                 }])
                 preparation_errors += 1
                 with job_lock:
@@ -996,7 +1124,8 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
 
         if preparation_errors:
             job["log"].append(
-                f"{preparation_errors} تصویر به‌دلیل خطای تبدیل ثبت نشد."
+                f"{preparation_errors} تصویر به‌دلیل خطای دریافت/تبدیل "
+                "ثبت نشد."
             )
         if pending_batch:
             submit_batch(pending_batch)
@@ -1052,41 +1181,64 @@ def run_job(job_id: str, folder_path: str, settings: dict, duplicate_decisions: 
 @app.route("/check_folder", methods=["POST"])
 @auth.permission_required("run_ocr")
 def check_folder():
-    data = request.get_json(force=True)
-    folder_path = data.get("folder_path", "").strip()
-
-    if not folder_path or not os.path.isdir(folder_path):
-        return jsonify({"ok": False, "error": "مسیر پوشه معتبر نیست."}), 400
+    data = request.get_json(force=True) or {}
+    try:
+        source_type, source_reference = requested_image_source(data)
+        listing = image_sources.list_images(
+            source_type, source_reference
+        )
+    except image_sources.ImageSourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
     settings = config.load_settings()
-    image_paths = list_images(folder_path)
     existing_records = excel_manager.get_existing_records(settings["excel_path"])
 
     duplicates = []
-    for p in image_paths:
-        name = os.path.basename(p)
-        if name in existing_records:
-            duplicates.append({"filename": name, "existing": existing_records[name]})
+    for image in listing.images:
+        if image.filename in existing_records:
+            duplicates.append({
+                "source_key": image.source_key,
+                "filename": image.filename,
+                "existing": existing_records[image.filename],
+            })
 
-    return jsonify({"ok": True, "total": len(image_paths), "duplicates": duplicates})
+    return jsonify({
+        "ok": True,
+        "total": len(listing.images),
+        "source_name": listing.display_name,
+        "duplicates": duplicates,
+    })
 
 
 @app.route("/start", methods=["POST"])
 @auth.permission_required("run_ocr")
 def start_job():
-    data = request.get_json(force=True)
-    folder_path = data.get("folder_path", "").strip()
+    data = request.get_json(force=True) or {}
     duplicate_decisions = data.get("duplicate_decisions") or {}
-
-    if not folder_path or not os.path.isdir(folder_path):
-        return jsonify({"ok": False, "error": "مسیر پوشه معتبر نیست."}), 400
-    folder_images = list_images(folder_path)
+    if not isinstance(duplicate_decisions, dict):
+        return jsonify({
+            "ok": False,
+            "error": "ساختار تصمیم عکس‌های تکراری معتبر نیست.",
+        }), 400
+    try:
+        source_type, source_reference = requested_image_source(data)
+        listing = image_sources.list_images(
+            source_type, source_reference
+        )
+    except image_sources.ImageSourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    folder_images = listing.images
     if not folder_images:
-        return jsonify({"ok": False, "error": "هیچ تصویر پشتیبانی‌شده‌ای در پوشه پیدا نشد."}), 400
+        return jsonify({
+            "ok": False,
+            "error": "هیچ تصویر پشتیبانی‌شده‌ای در پوشه پیدا نشد.",
+        }), 400
     selected_images = [
-        path
-        for path in folder_images
-        if duplicate_decisions.get(os.path.basename(path), "reprocess") != "skip"
+        image
+        for image in folder_images
+        if image_sources.duplicate_decision(
+            image, duplicate_decisions
+        ) != "skip"
     ]
     if not selected_images:
         return jsonify({
@@ -1121,7 +1273,12 @@ def start_job():
             existing = JOBS.get(ACTIVE_JOB["id"])
             if existing and not existing.get("finished"):
                 return jsonify({"ok": False, "error": "یک پردازش دیگر هم‌اکنون در حال اجراست."}), 400
-        config.save_settings({"last_folder": folder_path})
+        source_settings = {"last_image_source": source_type}
+        if source_type == image_sources.SOURCE_GOOGLE_DRIVE:
+            source_settings["last_drive_folder"] = listing.reference
+        else:
+            source_settings["last_folder"] = listing.reference
+        config.save_settings(source_settings)
         job_id = uuid.uuid4().hex
         JOBS[job_id] = {
             "total": 0,
@@ -1136,13 +1293,22 @@ def start_job():
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "excel_path": settings.get("excel_path"),
             "validation": validation,
+            "source_type": source_type,
+            "source_name": listing.display_name,
         }
         JOB_CANCEL_EVENTS[job_id] = threading.Event()
         ACTIVE_JOB["id"] = job_id
 
     thread = threading.Thread(
         target=run_job,
-        args=(job_id, folder_path, settings, duplicate_decisions),
+        args=(
+            job_id,
+            listing.reference,
+            settings,
+            duplicate_decisions,
+            source_type,
+            listing.images,
+        ),
         daemon=True,
     )
     thread.start()

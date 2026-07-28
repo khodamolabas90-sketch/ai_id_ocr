@@ -15,7 +15,9 @@ from PIL import Image
 import config
 import billing_tracker
 import excel_manager
+import google_drive
 import image_preprocessor
+import image_sources
 import llm_providers
 import model_exchange_log
 import native_dialogs
@@ -319,6 +321,232 @@ class ImagePreprocessorTests(unittest.TestCase):
                 self.assertEqual(converted.read(2), b"\xff\xd8")
             self.assertLessEqual(file_size, 100_000)
             self.assertEqual((width, height), (320, 200))
+
+
+class GoogleDriveSourceTests(unittest.TestCase):
+    def test_folder_id_accepts_drive_url_and_rejects_other_hosts(self):
+        folder_id = "1AbCdEfGhIjKlMnOpQrStUvWxYz"
+        self.assertEqual(
+            google_drive.extract_folder_id(
+                "https://drive.google.com/drive/u/0/folders/"
+                + folder_id
+                + "?usp=sharing"
+            ),
+            folder_id,
+        )
+        self.assertEqual(google_drive.extract_folder_id(folder_id), folder_id)
+        with self.assertRaises(google_drive.GoogleDriveError):
+            google_drive.extract_folder_id(
+                "https://example.com/drive/folders/" + folder_id
+            )
+
+    def test_only_desktop_oauth_json_is_accepted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            desktop_path = os.path.join(folder, "desktop.json")
+            with open(desktop_path, "w", encoding="utf-8") as output:
+                json.dump({
+                    "installed": {
+                        "client_id": "123.apps.googleusercontent.com",
+                        "client_secret": "desktop-secret",
+                    }
+                }, output)
+            credentials = google_drive._load_client_credentials(
+                desktop_path
+            )
+            self.assertEqual(
+                credentials["client_id"],
+                "123.apps.googleusercontent.com",
+            )
+
+            web_path = os.path.join(folder, "web.json")
+            with open(web_path, "w", encoding="utf-8") as output:
+                json.dump({
+                    "web": {
+                        "client_id": "123.apps.googleusercontent.com",
+                        "client_secret": "web-secret",
+                    }
+                }, output)
+            with self.assertRaises(google_drive.GoogleDriveError):
+                google_drive._load_client_credentials(web_path)
+
+    def test_connection_status_never_returns_oauth_tokens_or_secret(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+            google_drive,
+            "TOKEN_PATH",
+            os.path.join(folder, "google_drive_token.json"),
+        ):
+            with open(
+                google_drive.TOKEN_PATH, "w", encoding="utf-8"
+            ) as output:
+                json.dump({
+                    "client_id": "123.apps.googleusercontent.com",
+                    "client_secret": "never-render-client-secret",
+                    "access_token": "never-render-access-token",
+                    "refresh_token": "never-render-refresh-token",
+                    "expires_at": 9999999999,
+                }, output)
+            status = google_drive.connection_status()
+        serialized = json.dumps(status)
+        self.assertTrue(status["connected"])
+        self.assertNotIn("never-render", serialized)
+        self.assertNotIn("access_token", status)
+        self.assertNotIn("refresh_token", status)
+
+    def test_local_and_drive_sources_have_one_processing_contract(self):
+        with tempfile.TemporaryDirectory() as folder:
+            local_image = os.path.join(folder, "person.jpg")
+            Image.new("RGB", (20, 20), "white").save(local_image)
+            with open(
+                os.path.join(folder, "notes.txt"), "w", encoding="utf-8"
+            ) as output:
+                output.write("not an image")
+            local = image_sources.list_images("local", folder)
+            self.assertEqual(len(local.images), 1)
+            self.assertEqual(local.images[0].filename, "person.jpg")
+            self.assertTrue(local.images[0].local_path)
+
+        drive_image = google_drive.DriveImage(
+            file_id="1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            name="drive-person.heic",
+            mime_type="image/heic",
+            size=1234,
+            modified_time="2026-07-28T08:00:00Z",
+            web_view_link="https://drive.google.com/file/d/test/view",
+        )
+        with mock.patch.object(
+            google_drive,
+            "list_images",
+            return_value=google_drive.DriveFolderListing(
+                folder_id="1FolderAbCdEfGhIjKlMn",
+                folder_name="مدارک",
+                images=(drive_image,),
+            ),
+        ):
+            remote = image_sources.list_images(
+                "google_drive", "1FolderAbCdEfGhIjKlMn"
+            )
+        self.assertEqual(remote.display_name, "مدارک")
+        self.assertEqual(remote.images[0].filename, "drive-person.heic")
+        self.assertEqual(
+            remote.images[0].source_key,
+            "drive:" + drive_image.file_id,
+        )
+
+    def test_oversized_drive_file_is_rejected_before_network_download(self):
+        image = google_drive.DriveImage(
+            file_id="1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            name="large.jpg",
+            mime_type="image/jpeg",
+            size=google_drive.MAX_DOWNLOAD_BYTES + 1,
+            modified_time="",
+            web_view_link="",
+        )
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+            google_drive, "_authorized_get"
+        ) as get:
+            with self.assertRaises(google_drive.GoogleDriveError):
+                google_drive.download_image(
+                    image, folder, sequence=0
+                )
+        get.assert_not_called()
+
+    def test_drive_listing_keeps_supported_images_and_shared_drive_flags(self):
+        folder_response = mock.Mock(status_code=200)
+        folder_response.json.return_value = {
+            "id": "1FolderAbCdEfGhIjKlMn",
+            "name": "مدارک",
+            "mimeType": google_drive.FOLDER_MIME_TYPE,
+        }
+        files_response = mock.Mock(status_code=200)
+        files_response.json.return_value = {
+            "files": [
+                {
+                    "id": "1ImageAbCdEfGhIjKlMn",
+                    "name": "person.jpg",
+                    "mimeType": "image/jpeg",
+                    "size": "123",
+                },
+                {
+                    "id": "1VectorAbCdEfGhIjKlMn",
+                    "name": "drawing.svg",
+                    "mimeType": "image/svg+xml",
+                    "size": "456",
+                },
+            ]
+        }
+        with mock.patch.object(
+            google_drive,
+            "_authorized_get",
+            side_effect=[folder_response, files_response],
+        ) as get:
+            listing = google_drive.list_images(
+                "1FolderAbCdEfGhIjKlMn"
+            )
+        self.assertEqual(
+            [image.name for image in listing.images], ["person.jpg"]
+        )
+        list_params = get.call_args_list[1].kwargs["params"]
+        self.assertEqual(list_params["supportsAllDrives"], "true")
+        self.assertEqual(list_params["includeItemsFromAllDrives"], "true")
+
+    def test_usage_ledger_no_longer_collects_hourly_metrics(self):
+        old_path = billing_tracker.LEDGER_PATH
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                billing_tracker.LEDGER_PATH = os.path.join(
+                    folder, "ledger.json"
+                )
+                billing_tracker.record_usage(
+                    "gemini",
+                    "gemini-2.5-flash",
+                    {"input_tokens": 10, "output_tokens": 5},
+                    elapsed_seconds=1.25,
+                )
+                with open(
+                    billing_tracker.LEDGER_PATH,
+                    "r",
+                    encoding="utf-8",
+                ) as source:
+                    ledger = json.load(source)
+            self.assertNotIn("hourly_metrics", ledger)
+            self.assertFalse(hasattr(billing_tracker, "best_hours"))
+        finally:
+            billing_tracker.LEDGER_PATH = old_path
+
+    def test_legacy_hourly_metrics_are_removed_on_next_ledger_write(self):
+        old_path = billing_tracker.LEDGER_PATH
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                billing_tracker.LEDGER_PATH = os.path.join(
+                    folder, "ledger.json"
+                )
+                with open(
+                    billing_tracker.LEDGER_PATH, "w", encoding="utf-8"
+                ) as output:
+                    json.dump({
+                        "schema_version": 1,
+                        "providers": {},
+                        "hourly_metrics": {
+                            "gemini|model|10": {"success_count": 4}
+                        },
+                    }, output)
+                billing_tracker.record_usage(
+                    "gemini",
+                    "gemini-2.5-flash",
+                    {"input_tokens": 1, "output_tokens": 1},
+                    elapsed_seconds=0.25,
+                    status="ok",
+                )
+                with open(
+                    billing_tracker.LEDGER_PATH,
+                    "r",
+                    encoding="utf-8",
+                ) as source:
+                    ledger = json.load(source)
+            self.assertEqual(ledger["schema_version"], 2)
+            self.assertNotIn("hourly_metrics", ledger)
+        finally:
+            billing_tracker.LEDGER_PATH = old_path
 
 
 class ExcelManagerTests(unittest.TestCase):
@@ -1094,6 +1322,9 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertIn("python-3.8.10-amd64.exe", legacy)
         self.assertIn(r'set "INSTALL_DIR=C:\IDOcrApp"', runner)
         self.assertIn(r"%INSTALL_DIR%\.venv\Scripts\python.exe", runner)
+        self.assertIn("google_drive_token.json", modern)
+        self.assertIn("_ai_id_ocr_drive", modern)
+        self.assertIn("google_drive_token.json", legacy)
 
 
 class RoleManagerTests(unittest.TestCase):
@@ -1214,6 +1445,115 @@ class SecurityRegressionTests(unittest.TestCase):
             if directive.strip().startswith("script-src")
         )
         self.assertNotIn("'unsafe-inline'", script_directive)
+        self.assertIn('name="imageSource"', html)
+        self.assertIn('value="google_drive"', html)
+        self.assertIn('id="driveFolder"', html)
+        self.assertNotIn("bestGeminiHours", html)
+        self.assertNotIn("ساعت‌های سریع‌تر Gemini", html)
+
+    def test_drive_folder_check_uses_remote_source_without_token_exposure(self):
+        app_module, client = self._signed_in_client()
+        remote_image = image_sources.SourceImage(
+            source_key="drive:1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            filename="person.jpg",
+            local_path="",
+            size=1200,
+            modified_time="2026-07-28T08:00:00Z",
+            original_reference=(
+                "https://drive.google.com/file/d/"
+                "1AbCdEfGhIjKlMnOpQrStUvWxYz/view"
+            ),
+        )
+        listing = image_sources.SourceListing(
+            source_type="google_drive",
+            reference="1FolderAbCdEfGhIjKlMn",
+            display_name="مدارک Drive",
+            images=(remote_image,),
+        )
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
+        ), mock.patch.object(
+            app_module.image_sources,
+            "list_images",
+            return_value=listing,
+        ) as source_list, mock.patch.object(
+            app_module.excel_manager,
+            "get_existing_records",
+            return_value={"person.jpg": {"first_name": "علی"}},
+        ):
+            response = client.post(
+                "/check_folder",
+                json={
+                    "source_type": "google_drive",
+                    "drive_folder": listing.reference,
+                },
+                headers={"X-CSRF-Token": "test-token"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["source_name"], "مدارک Drive")
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(
+            payload["duplicates"][0]["source_key"],
+            remote_image.source_key,
+        )
+        source_list.assert_called_once_with(
+            "google_drive", listing.reference
+        )
+
+    def test_balance_api_has_no_best_hour_payload(self):
+        app_module, client = self._signed_in_client()
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
+        ):
+            response = client.get("/api/balance")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("best_gemini_hours", response.get_json())
+
+    def test_dashboard_javascript_and_icon_references_are_valid(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js برای بررسی JavaScript در دسترس نیست")
+        app_module, client = self._signed_in_client()
+        with mock.patch.object(
+            app_module.users, "users_exist", return_value=True
+        ), mock.patch.object(
+            app_module.users, "get_user_role", return_value="admin"
+        ):
+            response = client.get("/")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        scripts = re.findall(
+            r"<script[^>]*>(.*?)</script>", html, flags=re.DOTALL
+        )
+        self.assertEqual(len(scripts), 1)
+        checked = subprocess.run(
+            [node, "--check", "-"],
+            input=scripts[0],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+        project_root = os.path.dirname(os.path.dirname(__file__))
+        with open(
+            os.path.join(project_root, "static", "icons.svg"),
+            "r",
+            encoding="utf-8",
+        ) as source:
+            icon_source = source.read()
+        defined = set(re.findall(r'<symbol id="([^"]+)"', icon_source))
+        referenced = set(re.findall(
+            r"/static/icons\.svg#([^\"']+)", html
+        ))
+        self.assertTrue(referenced)
+        self.assertEqual(referenced - defined, set())
 
     def test_csrf_blocks_state_change_and_valid_token_allows_it(self):
         app_module, client = self._signed_in_client()

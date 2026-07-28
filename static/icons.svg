@@ -143,4 +143,22 @@
     <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/>
     <circle cx="12" cy="12" r="3"/>
   </symbol>
+  <symbol id="icon-hard-drive" viewBox="0 0 24 24">
+    <rect x="3" y="5" width="18" height="14" rx="2"/>
+    <path d="M3 14h18M7 17h.01M11 17h.01"/>
+  </symbol>
+  <symbol id="icon-cloud" viewBox="0 0 24 24">
+    <path d="M6 19a4 4 0 0 1-.5-8A7 7 0 0 1 19 10a4.5 4.5 0 0 1-.5 9H6Z"/>
+    <path d="m9 14 3-3 3 3M12 11v6"/>
+  </symbol>
+  <symbol id="icon-file-key" viewBox="0 0 24 24">
+    <path d="M5 3h9l5 5v13H5V3Z"/>
+    <path d="M14 3v5h5"/>
+    <circle cx="10" cy="14" r="2"/>
+    <path d="m12 14 3 0M14 14v2"/>
+  </symbol>
+  <symbol id="icon-link" viewBox="0 0 24 24">
+    <path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"/>
+    <path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/>
+  </symbol>
 </svg>

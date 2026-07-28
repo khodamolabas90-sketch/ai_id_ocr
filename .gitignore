@@ -11,4 +11,6 @@ settings.json
 users.json
 roles.json
 usage_ledger.json
+google_drive_token.json
 _ai_id_ocr_jpeg/
+_ai_id_ocr_drive/

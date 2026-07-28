@@ -406,27 +406,6 @@ def report_usage(
     )
 
 
-def report_latency(
-    runtime_options: dict,
-    provider_id: str,
-    model: str,
-    elapsed_seconds,
-    *,
-    status: str,
-):
-    callback = (runtime_options or {}).get("_latency_callback")
-    if callable(callback):
-        return callback(
-            provider_id,
-            model,
-            elapsed_seconds=elapsed_seconds,
-            status=status,
-        )
-    return billing_tracker.record_latency(
-        provider_id, model, elapsed_seconds, status=status
-    )
-
-
 class ModelResponseError(Exception):
     """
     خطایی که هنگام تجزیه یا اعتبارسنجی پاسخ مدل رخ می‌دهد (مثلا JSON

@@ -406,23 +406,6 @@
       </div>
       {% endfor %}
     </div>
-    <h3>ساعت‌های سریع‌تر Gemini بر پایهٔ دادهٔ همین نصب</h3>
-    <div id="bestGeminiHours" class="hour-metrics">
-      {% if best_gemini_hours %}
-        {% for metric in best_gemini_hours[:12] %}
-        <span>
-          {{ metric.model }} — {{ '%02d'|format(metric.utc_hour) }}:00 UTC،
-          موفقیت {{ metric.success_rate }}٪،
-          میانگین {{ metric.average_latency_seconds }} ثانیه
-          ({{ metric.samples }} نمونه)
-        </span>
-        {% endfor %}
-      {% else %}
-        <span>
-          هنوز برای پیشنهاد ساعت، حداقل ۳ نمونه در یک مدل/ساعت ثبت نشده است.
-        </span>
-      {% endif %}
-    </div>
   </section>
   {% endif %}
 
@@ -453,15 +436,142 @@
     </div>
     {% endif %}
 
-    <label>مسیر پوشه‌ی عکس‌ها</label>
-    <div class="row-with-btn">
-      <input type="text" id="folderPath" value="{{ settings.last_folder }}" placeholder="مثال: C:\Users\Name\Photos">
-      <button type="button" class="secondary subtle" id="browseFolderBtn">
-        <svg class="ui-icon" aria-hidden="true">
-          <use href="/static/icons.svg#icon-folder"></use>
-        </svg>
-        انتخاب پوشه
-      </button>
+    {% set last_source = settings.get('last_image_source', 'local') %}
+    <fieldset class="source-selector">
+      <legend>منبع تصاویر</legend>
+      <div class="source-choice-grid">
+        <label class="source-choice">
+          <input type="radio" name="imageSource" value="local"
+                 {% if last_source != 'google_drive' %}checked{% endif %}>
+          <span class="source-choice-icon">
+            <svg class="ui-icon" aria-hidden="true">
+              <use href="/static/icons.svg#icon-hard-drive"></use>
+            </svg>
+          </span>
+          <span>
+            <strong>پوشه محلی</strong>
+            <small>خواندن مستقیم تصاویر از همین کامپیوتر</small>
+          </span>
+        </label>
+        <label class="source-choice">
+          <input type="radio" name="imageSource" value="google_drive"
+                 {% if last_source == 'google_drive' %}checked{% endif %}>
+          <span class="source-choice-icon drive-choice-icon">
+            <svg class="ui-icon" aria-hidden="true">
+              <use href="/static/icons.svg#icon-cloud"></use>
+            </svg>
+          </span>
+          <span>
+            <strong>Google Drive</strong>
+            <small>دریافت امن تصاویر از یک پوشه آنلاین</small>
+          </span>
+        </label>
+      </div>
+    </fieldset>
+
+    <div id="localSourcePanel" class="source-panel">
+      <label for="folderPath">مسیر پوشه محلی عکس‌ها</label>
+      <div class="row-with-btn">
+        <input type="text" id="folderPath"
+               value="{{ settings.last_folder }}"
+               placeholder="مثال: C:\Users\Name\Photos">
+        <button type="button" class="secondary subtle" id="browseFolderBtn">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-folder"></use>
+          </svg>
+          انتخاب پوشه
+        </button>
+      </div>
+    </div>
+
+    <div id="driveSourcePanel" class="source-panel hidden">
+      <div class="drive-connection-card">
+        <div class="drive-connection-summary">
+          <span class="source-choice-icon drive-choice-icon">
+            <svg class="ui-icon" aria-hidden="true">
+              <use href="/static/icons.svg#icon-cloud"></use>
+            </svg>
+          </span>
+          <div>
+            <strong id="driveConnectionTitle">
+              {% if google_drive_status.connected %}
+              Google Drive متصل است
+              {% else %}
+              Google Drive متصل نیست
+              {% endif %}
+            </strong>
+            <span id="driveConnectionMessage" aria-live="polite">
+              {{ google_drive_status.message }}
+            </span>
+          </div>
+          <span id="driveConnectionChip"
+                class="status-chip {% if google_drive_status.connected %}status-connected{% else %}status-disconnected{% endif %}">
+            {% if google_drive_status.connected %}متصل{% else %}قطع{% endif %}
+          </span>
+        </div>
+
+        {% if 'manage_settings' in user.permissions %}
+        <div class="drive-oauth-controls">
+          <label for="driveCredentialsPath">
+            فایل JSON کلاینت OAuth از نوع Desktop app
+          </label>
+          <div class="row-with-btn drive-credentials-row">
+            <input type="text" id="driveCredentialsPath"
+                   value="{{ settings.get('google_drive_client_secret_path', '') }}"
+                   placeholder="مسیر فایل client_secret.json">
+            <button type="button" class="secondary subtle"
+                    id="browseDriveCredentialsBtn">
+              <svg class="ui-icon" aria-hidden="true">
+                <use href="/static/icons.svg#icon-file-key"></use>
+              </svg>
+              انتخاب JSON
+            </button>
+          </div>
+          <div class="form-actions drive-connection-actions">
+            <button type="button" id="connectDriveBtn">
+              <svg class="ui-icon" aria-hidden="true">
+                <use href="/static/icons.svg#icon-link"></use>
+              </svg>
+              اتصال به Google
+            </button>
+            <button type="button" id="disconnectDriveBtn"
+                    class="danger ghost-danger"
+                    {% if not google_drive_status.connected and google_drive_status.authorization_status != 'waiting' %}disabled{% endif %}>
+              <svg class="ui-icon" aria-hidden="true">
+                <use href="/static/icons.svg#icon-x"></use>
+              </svg>
+              قطع اتصال
+            </button>
+          </div>
+        </div>
+        {% else %}
+        <p class="hint">
+          اتصال Google Drive باید یک‌بار توسط مدیر سامانه انجام شود.
+        </p>
+        {% endif %}
+        <a id="driveAuthLink" class="button-link secondary hidden"
+           target="_blank" rel="noopener">
+          باز کردن صفحه تأیید Google
+        </a>
+      </div>
+
+      <label for="driveFolder">لینک یا شناسهٔ پوشه Google Drive</label>
+      <div class="row-with-btn">
+        <input type="text" id="driveFolder"
+               value="{{ settings.get('last_drive_folder', '') }}"
+               placeholder="https://drive.google.com/drive/folders/...">
+        <button type="button" class="secondary subtle" id="checkDriveFolderBtn">
+          <svg class="ui-icon" aria-hidden="true">
+            <use href="/static/icons.svg#icon-search"></use>
+          </svg>
+          بررسی پوشه
+        </button>
+      </div>
+      <p class="hint">
+        فقط تصاویر مستقیم داخل پوشه خوانده می‌شوند؛ زیرپوشه‌ها وارد پردازش
+        نمی‌شوند. فایل‌ها برای پردازش در پوشهٔ محلی همان job دریافت می‌شوند.
+      </p>
+      <div id="driveFolderCheckMsg" class="validation-msg"></div>
     </div>
 
     <div class="form-actions processing-actions">
@@ -660,25 +770,6 @@ function renderBalanceData(data) {
       settingsBox.classList.toggle('budget-blocked', status.blocked);
     }
   });
-
-  const hours = document.getElementById('bestGeminiHours');
-  hours.innerHTML = '';
-  const metrics = data.best_gemini_hours || [];
-  if (!metrics.length) {
-    const line = document.createElement('span');
-    line.textContent =
-      'هنوز برای پیشنهاد ساعت، حداقل ۳ نمونه در یک مدل/ساعت ثبت نشده است.';
-    hours.appendChild(line);
-  } else {
-    metrics.slice(0, 12).forEach(metric => {
-      const line = document.createElement('span');
-      line.textContent =
-        `${metric.model} — ${String(metric.utc_hour).padStart(2, '0')}:00 UTC، ` +
-        `موفقیت ${metric.success_rate}٪، میانگین ` +
-        `${metric.average_latency_seconds} ثانیه (${metric.samples} نمونه)`;
-      hours.appendChild(line);
-    });
-  }
 }
 
 async function refreshBalanceOverview() {
@@ -1032,6 +1123,189 @@ document.getElementById('browseFolderBtn').onclick = async () => {
   if (data.ok && data.path) document.getElementById('folderPath').value = data.path;
 };
 
+function selectedImageSourcePayload() {
+  const sourceType = document.querySelector(
+    'input[name="imageSource"]:checked'
+  ).value;
+  if (sourceType === 'google_drive') {
+    return {
+      source_type: sourceType,
+      drive_folder: document.getElementById('driveFolder').value.trim(),
+    };
+  }
+  return {
+    source_type: 'local',
+    folder_path: document.getElementById('folderPath').value.trim(),
+  };
+}
+
+function updateImageSourcePanels() {
+  const source = selectedImageSourcePayload();
+  document.getElementById('localSourcePanel').classList.toggle(
+    'hidden', source.source_type !== 'local'
+  );
+  document.getElementById('driveSourcePanel').classList.toggle(
+    'hidden', source.source_type !== 'google_drive'
+  );
+  document.querySelectorAll('.source-choice').forEach(choice => {
+    choice.classList.toggle(
+      'is-selected', choice.querySelector('input').checked
+    );
+  });
+}
+
+document.querySelectorAll('input[name="imageSource"]').forEach(radio => {
+  radio.addEventListener('change', updateImageSourcePanels);
+});
+updateImageSourcePanels();
+
+let driveAuthPollTimer = null;
+
+function renderDriveConnectionStatus(data) {
+  const connected = Boolean(data.connected);
+  const waiting = data.authorization_status === 'waiting';
+  document.getElementById('driveConnectionTitle').textContent = waiting
+    ? 'در انتظار تأیید در مرورگر'
+    : (connected ? 'Google Drive متصل است' : 'Google Drive متصل نیست');
+  document.getElementById('driveConnectionMessage').textContent =
+    data.message || (
+      connected
+        ? 'اتصال فقط‌خواندنی آماده استفاده است.'
+        : 'برای خواندن پوشه‌های خصوصی، اتصال OAuth لازم است.'
+    );
+  const chip = document.getElementById('driveConnectionChip');
+  chip.textContent = waiting ? 'در انتظار' : (connected ? 'متصل' : 'قطع');
+  chip.classList.toggle('status-connected', connected && !waiting);
+  chip.classList.toggle('status-waiting', waiting);
+  chip.classList.toggle('status-disconnected', !connected && !waiting);
+  const authLink = document.getElementById('driveAuthLink');
+  authLink.classList.toggle('hidden', !waiting || !data.authorization_url);
+  if (waiting && data.authorization_url) {
+    authLink.href = data.authorization_url;
+  } else {
+    authLink.removeAttribute('href');
+  }
+  const disconnect = document.getElementById('disconnectDriveBtn');
+  if (disconnect) disconnect.disabled = !connected && !waiting;
+}
+
+async function refreshDriveConnectionStatus() {
+  const data = await apiFetch('/api/google_drive/status', {method: 'GET'});
+  if (data.ok) renderDriveConnectionStatus(data);
+  if (data.authorization_status === 'waiting') {
+    if (!driveAuthPollTimer) {
+      driveAuthPollTimer = window.setInterval(
+        refreshDriveConnectionStatus, 1200
+      );
+    }
+  } else if (driveAuthPollTimer) {
+    window.clearInterval(driveAuthPollTimer);
+    driveAuthPollTimer = null;
+  }
+  return data;
+}
+
+{% if 'manage_settings' in user.permissions %}
+document.getElementById('browseDriveCredentialsBtn').onclick = async () => {
+  const data = await apiFetch(
+    '/browse_google_drive_credentials', {method: 'POST'}
+  );
+  if (data.ok && data.path) {
+    document.getElementById('driveCredentialsPath').value = data.path;
+  }
+};
+
+document.getElementById('connectDriveBtn').onclick = async () => {
+  const button = document.getElementById('connectDriveBtn');
+  const path = document.getElementById('driveCredentialsPath').value.trim();
+  if (!path) {
+    renderDriveConnectionStatus({
+      connected: false,
+      authorization_status: 'error',
+      message: 'ابتدا فایل JSON کلاینت Desktop OAuth را انتخاب کنید.',
+    });
+    return;
+  }
+  button.disabled = true;
+  const authWindow = window.open('', 'aiIdOcrGoogleDriveAuth');
+  const data = await apiFetch('/api/google_drive/connect', {
+    method: 'POST',
+    body: JSON.stringify({credentials_path: path}),
+  });
+  button.disabled = false;
+  if (!data.ok) {
+    if (authWindow) authWindow.close();
+    renderDriveConnectionStatus({
+      connected: false,
+      authorization_status: 'error',
+      message: data.error || 'شروع اتصال Google Drive ناموفق بود.',
+    });
+    return;
+  }
+  renderDriveConnectionStatus(data);
+  if (data.authorization_url && authWindow) {
+    authWindow.opener = null;
+    authWindow.location.href = data.authorization_url;
+  } else if (authWindow) {
+    authWindow.close();
+  }
+  await refreshDriveConnectionStatus();
+};
+
+document.getElementById('disconnectDriveBtn').onclick = async () => {
+  if (!confirm('اتصال Google Drive از این نصب قطع و توکن محلی حذف شود؟')) {
+    return;
+  }
+  const data = await apiFetch('/api/google_drive/disconnect', {
+    method: 'POST',
+    body: '{}',
+  });
+  if (!data.ok) {
+    renderDriveConnectionStatus({
+      connected: true,
+      authorization_status: 'error',
+      message: data.error || 'قطع اتصال ناموفق بود.',
+    });
+    return;
+  }
+  renderDriveConnectionStatus({
+    connected: false,
+    authorization_status: 'idle',
+    message: data.warning || 'اتصال Google Drive قطع شد.',
+  });
+};
+{% endif %}
+
+document.getElementById('checkDriveFolderBtn').onclick = async () => {
+  const box = document.getElementById('driveFolderCheckMsg');
+  const source = {
+    source_type: 'google_drive',
+    drive_folder: document.getElementById('driveFolder').value.trim(),
+  };
+  if (!source.drive_folder) {
+    box.textContent = 'لینک یا شناسهٔ پوشه را وارد کنید.';
+    return;
+  }
+  box.textContent = 'در حال بررسی دسترسی و تصاویر پوشه...';
+  const data = await apiFetch('/check_folder', {
+    method: 'POST',
+    body: JSON.stringify(source),
+  });
+  box.textContent = data.ok
+    ? (
+      `پوشه «${data.source_name}» قابل خواندن است؛ ` +
+      `${Number(data.total).toLocaleString('fa-IR')} تصویر پیدا شد` +
+      (
+        data.duplicates && data.duplicates.length
+          ? ` و ${data.duplicates.length.toLocaleString('fa-IR')} مورد تکراری است.`
+          : '.'
+      )
+    )
+    : ('خطا: ' + (data.error || 'بررسی پوشه ناموفق بود.'));
+};
+
+refreshDriveConnectionStatus();
+
 // -------------------- اطلاعات IP و موقعیت مکانی --------------------
 {% if 'view_network' in user.permissions %}
 async function loadNetworkInfo(forceRefresh = false) {
@@ -1059,31 +1333,39 @@ document.getElementById('refreshNetworkBtn').onclick = async () => {
 // -------------------- اجرای پردازش و مودال تکراری --------------------
 let currentJobId = null;
 let pollTimer = null;
-let pendingFolderPath = null;
+let pendingImageSource = null;
 let currentDuplicates = [];
 
 document.getElementById('startBtn').onclick = async () => {
-  const folderPath = document.getElementById('folderPath').value;
+  const source = selectedImageSourcePayload();
   document.getElementById('errorMsg').textContent = '';
   const saveButton = document.getElementById('saveSettingsBtn');
   if (saveButton && !saveButton.disabled) {
     document.getElementById('errorMsg').textContent = 'ابتدا تغییرات تنظیمات را ذخیره کنید.';
     return;
   }
-  if (!folderPath) {
-    document.getElementById('errorMsg').textContent = 'مسیر پوشه را وارد کنید.';
+  const sourceReference = source.source_type === 'google_drive'
+    ? source.drive_folder : source.folder_path;
+  if (!sourceReference) {
+    document.getElementById('errorMsg').textContent =
+      source.source_type === 'google_drive'
+        ? 'لینک یا شناسهٔ پوشه Google Drive را وارد کنید.'
+        : 'مسیر پوشه محلی را وارد کنید.';
     return;
   }
-  const checkData = await apiFetch('/check_folder', {method: 'POST', body: JSON.stringify({folder_path: folderPath})});
+  const checkData = await apiFetch('/check_folder', {
+    method: 'POST',
+    body: JSON.stringify(source),
+  });
   if (!checkData.ok) {
     document.getElementById('errorMsg').textContent = checkData.error;
     return;
   }
   if (checkData.duplicates && checkData.duplicates.length > 0) {
-    pendingFolderPath = folderPath;
+    pendingImageSource = source;
     showDupModal(checkData.duplicates);
   } else {
-    await startJob(folderPath, {});
+    await startJob(source, {});
   }
 };
 
@@ -1103,7 +1385,8 @@ function showDupModal(duplicates) {
   list.innerHTML = duplicates.map((d, i) => {
     const e = d.existing;
     return `
-    <div class="dup-row" data-index="${i}" data-filename="${escapeHtml(d.filename)}">
+    <div class="dup-row" data-index="${i}"
+         data-source-key="${escapeHtml(d.source_key || d.filename)}">
       <div class="dup-name">${escapeHtml(d.filename)}</div>
       <div class="dup-existing-info">
         ${fieldRow('نام', e.first_name)} ${fieldRow('نام خانوادگی', e.last_name)}
@@ -1171,25 +1454,33 @@ document.getElementById('dupAllSkip').onclick = () => {
 };
 document.getElementById('dupCancelBtn').onclick = () => {
   document.getElementById('dupModalOverlay').classList.add('hidden');
-  pendingFolderPath = null;
+  pendingImageSource = null;
 };
 document.getElementById('dupConfirmBtn').onclick = async () => {
   const decisions = {};
   document.querySelectorAll('.dup-row').forEach(row => {
-    const filename = row.getAttribute('data-filename');
+    const sourceKey = row.getAttribute('data-source-key');
     const checked = row.querySelector('input:checked');
-    decisions[filename] = checked ? checked.value : 'skip';
+    decisions[sourceKey] = checked ? checked.value : 'skip';
   });
   document.getElementById('dupModalOverlay').classList.add('hidden');
-  await startJob(pendingFolderPath, decisions);
-  pendingFolderPath = null;
+  await startJob(pendingImageSource, decisions);
+  pendingImageSource = null;
 };
 
-async function startJob(folderPath, decisions) {
+async function startJob(source, decisions) {
   const preflightBox = document.getElementById('preflightMsg');
-  preflightBox.textContent = 'در حال بررسی واقعی اعتبار API Key، دسترسی مدل و سهمیه/شارژ؛ هنوز هیچ عکس واقعی ارسال نشده است...';
+  preflightBox.textContent =
+    'در حال بررسی واقعی اعتبار API Key، دسترسی مدل و سهمیه/شارژ؛ ' +
+    'هنوز هیچ عکس واقعی به مدل ارسال نشده است...';
   document.getElementById('startBtn').disabled = true;
-  const data = await apiFetch('/start', {method: 'POST', body: JSON.stringify({folder_path: folderPath, duplicate_decisions: decisions})});
+  const data = await apiFetch('/start', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...source,
+      duplicate_decisions: decisions,
+    }),
+  });
   if (!data.ok) {
     document.getElementById('errorMsg').textContent = data.error;
     if (data.validation) renderValidation(data.validation, preflightBox);

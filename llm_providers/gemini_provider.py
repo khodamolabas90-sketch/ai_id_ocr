@@ -255,13 +255,6 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
                 timeout=(10, timeout_seconds),
             )
         except Exception as exc:
-            common.report_latency(
-                runtime_options,
-                PROVIDER_ID,
-                model,
-                time.monotonic() - started,
-                status="error",
-            )
             safe_exception = common.provider_exception(exc, api_key)
             model_exchange_log.log_response(
                 PROVIDER_ID, model, str(safe_exception), status="error"
@@ -270,13 +263,6 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
 
         elapsed = time.monotonic() - started
         if response.status_code != 200:
-            common.report_latency(
-                runtime_options,
-                PROVIDER_ID,
-                model,
-                elapsed,
-                status="error",
-            )
             model_exchange_log.log_response(
                 PROVIDER_ID, model, response.text, status="error"
             )
@@ -290,13 +276,6 @@ def ocr_batch(api_key: str, model: str, images: list, max_retries: int = 4,
             response_data = response.json()
         except ValueError as exc:
             raw_dump = response.text
-            common.report_latency(
-                runtime_options,
-                PROVIDER_ID,
-                model,
-                elapsed,
-                status="error",
-            )
             model_exchange_log.log_response(
                 PROVIDER_ID, model, raw_dump, status="error"
             )

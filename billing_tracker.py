@@ -122,10 +122,9 @@ def _empty_provider() -> dict:
 
 def _empty_ledger() -> dict:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "price_version": PRICE_VERSION,
         "providers": {},
-        "hourly_metrics": {},
         "updated_at": "",
     }
 
@@ -139,8 +138,10 @@ def _load_unlocked() -> dict:
         if not isinstance(loaded, dict):
             return _empty_ledger()
         loaded.setdefault("providers", {})
-        loaded.setdefault("hourly_metrics", {})
+        # دادهٔ تله‌متری ساعتی منسوخ است و در ذخیرهٔ بعدی برنمی‌گردد.
+        loaded.pop("hourly_metrics", None)
         loaded.setdefault("price_version", PRICE_VERSION)
+        loaded["schema_version"] = 2
         return loaded
     except (OSError, ValueError, TypeError):
         return _empty_ledger()
@@ -296,40 +297,6 @@ def assert_can_use(settings: dict, provider_id: str, model: str):
         )
 
 
-def _record_hourly_metric(
-    ledger: dict,
-    provider_id: str,
-    model: str,
-    elapsed_seconds,
-    status: str,
-):
-    if elapsed_seconds is None:
-        return
-    try:
-        elapsed = max(0.0, float(elapsed_seconds))
-    except (TypeError, ValueError):
-        return
-    now = datetime.now(timezone.utc)
-    key = f"{provider_id}|{model}|{now.hour:02d}"
-    metric = ledger.setdefault("hourly_metrics", {}).setdefault(key, {
-        "provider": provider_id,
-        "model": model,
-        "utc_hour": now.hour,
-        "success_count": 0,
-        "error_count": 0,
-        "total_latency_seconds": 0.0,
-        "last_seen": "",
-    })
-    if status == "ok":
-        metric["success_count"] = int(metric.get("success_count", 0)) + 1
-        metric["total_latency_seconds"] = round(
-            float(metric.get("total_latency_seconds", 0)) + elapsed, 6
-        )
-    else:
-        metric["error_count"] = int(metric.get("error_count", 0)) + 1
-    metric["last_seen"] = now.isoformat()
-
-
 def record_usage(
     provider_id: str,
     model: str,
@@ -371,9 +338,6 @@ def record_usage(
             )
         model_entry["last_request_kind"] = request_kind
         model_entry["last_seen"] = datetime.now(timezone.utc).isoformat()
-        _record_hourly_metric(
-            ledger, provider_id, model_key, elapsed_seconds, status
-        )
         _save_unlocked(ledger)
     return {
         "provider": provider_id,
@@ -384,56 +348,9 @@ def record_usage(
     }
 
 
-def record_latency(
-    provider_id: str,
-    model: str,
-    elapsed_seconds,
-    *,
-    status: str,
-):
-    with _lock:
-        ledger = _load_unlocked()
-        _record_hourly_metric(
-            ledger, provider_id, model, elapsed_seconds, status
-        )
-        _save_unlocked(ledger)
-
-
 def reset_ledger():
     with _lock:
         _save_unlocked(_empty_ledger())
-
-
-def best_hours(provider_id: str = "gemini", minimum_samples: int = 3) -> list:
-    """ساعت‌های پیشنهادی را فقط از دادهٔ واقعی همین نصب استخراج می‌کند."""
-    with _lock:
-        metrics = list(_load_unlocked().get("hourly_metrics", {}).values())
-    output = []
-    for metric in metrics:
-        if metric.get("provider") != provider_id:
-            continue
-        successes = int(metric.get("success_count", 0))
-        errors = int(metric.get("error_count", 0))
-        total = successes + errors
-        if total < minimum_samples or successes <= 0:
-            continue
-        output.append({
-            "model": metric.get("model", ""),
-            "utc_hour": int(metric.get("utc_hour", 0)),
-            "samples": total,
-            "success_rate": round(successes / total * 100, 1),
-            "average_latency_seconds": round(
-                float(metric.get("total_latency_seconds", 0)) / successes, 2
-            ),
-        })
-    return sorted(
-        output,
-        key=lambda item: (
-            item["model"],
-            -item["success_rate"],
-            item["average_latency_seconds"],
-        ),
-    )
 
 
 def allocate_usage_to_rows(usage: dict, cost_usd, count: int) -> list:
